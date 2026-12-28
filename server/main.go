@@ -23,11 +23,21 @@ import (
 
 const (
 	serverName    = "kiln-playground-mcp"
-	serverVersion = "1.1.0"
+	serverVersion = "1.2.0"
 	legacyToken   = "default"
 )
 
-const serverInstructions = "Connected to a live Kiln Playground browser tab. Typical workflow: call get_code and get_scene_info to inspect the current script/materials/camera, call set_code (with rebuild=true) or put_asset to modify the scene, call set_view to frame the camera/shading/physics, and call capture_screenshot to visually verify the rendered WebGPU frame."
+const serverInstructions = `Connected to a live Kiln Playground browser tab (native Y-up, meters, front +Z, ground y=0).
+
+Quickstart workflow:
+1. Call get_docs(topic="core") first (or get_docs(topic="topics") for all 17 spec topics, get_docs(std="organic") for std/*.kiln macros, and get_examples() for verified scripts).
+2. Iterate geometry fast with set_code(code=..., bake=false, screenshot=true) — sub-second rebuilds.
+3. Run inspect_scene(lint=true) to check per-part min/max/center bounds and floating/intersecting/z_fighting issues.
+4. Inspect angles easily with set_view(view="iso"|"front"|"back"|"left"|"right"|"top", screenshot=true) or capture_screenshot(view=...). Note: raw yaw/pitch angles on set_view are in RADIANS.
+5. Make targeted tweaks with patch_code(old_text=..., new_text=..., rebuild=true, screenshot=true) instead of resending the full script.
+6. Run final PBR baking with rebuild(bake=true, bake_res=512, fast_bake=true) (optional tex_format="ktx2" for smaller GLBs).
+7. Built-in KTX2 samples auto-load when referenced: samples/wood_trim.ktx2, samples/iron_trim.ktx2, samples/cobble_pbr.ktx2, samples/terracotta_tile.ktx2.
+8. Call get_share_link() to return a shareable ?kiln=... URL for the current script.`
 
 type toolDef struct {
 	Name        string         `json:"name"`
@@ -35,21 +45,50 @@ type toolDef struct {
 	InputSchema map[string]any `json:"inputSchema"`
 }
 
+type resourceDef struct {
+	URI         string `json:"uri"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	MimeType    string `json:"mimeType"`
+}
+
 var mcpTools = []toolDef{
 	{
+		Name:        "get_docs",
+		Description: "Read Kiln language/API reference docs (17 progressive topics), list/read bundled std/*.kiln macro libraries, or list all topics/samples/examples. Call with topic='core' first when connecting cold.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"topic": map[string]any{"type": "string", "description": "Spec topic: 'core' (default), 'topics' (overview of all topics, std modules, samples & examples), 'modeling', 'booleans', 'sculpt', 'selectors', 'curves', 'geo', 'rig', 'deform', 'materials', 'tex_nodes', 'presets', 'uv', 'trim', 'vfx', 'expressions', 'mcp'."},
+				"std":   map[string]any{"type": "string", "description": "Bundled std module name/path (e.g. 'organic', 'materials', 'arch', 'hardware', 'anim', 'masks', 'anatomy', 'characters', 'vfx') or 'list'."},
+			},
+		},
+	},
+	{
+		Name:        "get_examples",
+		Description: "List built-in verified Kiln Playground example scripts or fetch one example's full source code.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"id": map[string]any{"type": "string", "description": "Optional example preset id (omit to list all available examples)."},
+			},
+		},
+	},
+	{
 		Name:        "get_code",
-		Description: "Read the active Kiln script, preset id, dirty state, and bake settings from the browser editor.",
+		Description: "Read the active Kiln script, preset id, dirty state, and bake/export settings from the browser editor.",
 		InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
 	},
 	{
 		Name:        "set_code",
-		Description: "Write Kiln code into the live browser editor and optionally rebuild the GLB right away.",
+		Description: "Write a complete .kiln script into the live browser editor and optionally rebuild/capture a screenshot. Tip: pass bake=false while iterating geometry, then rebuild with bake=true for final PBR textures.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"code":      map[string]any{"type": "string", "description": "Complete .kiln script source."},
-				"rebuild":   map[string]any{"type": "boolean", "description": "Rebuild the GLB after updating the editor (default true)."},
-				"bake":      map[string]any{"type": "boolean", "description": "Optional override for Bake PBR checkbox."},
+				"code":        map[string]any{"type": "string", "description": "Complete .kiln script source."},
+				"rebuild":     map[string]any{"type": "boolean", "description": "Rebuild the GLB after updating the editor (default true)."},
+				"screenshot":  map[string]any{"type": "boolean", "description": "When true and rebuild succeeds, attach a PNG viewport screenshot to the response."},
+				"bake":        map[string]any{"type": "boolean", "description": "Optional override for Bake PBR checkbox (false = fast unbaked geometry iteration)."},
 				"bake_res":    map[string]any{"type": "integer", "description": "Optional override for bake resolution (128, 256, 512, 1024, 2048)."},
 				"fast_bake":   map[string]any{"type": "boolean", "description": "Optional override for Fast bake (8 AO samples)."},
 				"atlas":       map[string]any{"type": "boolean", "description": "Pack all materials and parts into one shared UV texture atlas (smaller .glb)."},
@@ -66,11 +105,51 @@ var mcpTools = []toolDef{
 		},
 	},
 	{
-		Name:        "rebuild",
-		Description: "Trigger a GLB rebuild of the current browser editor code.",
+		Name:        "patch_code",
+		Description: "Apply targeted find-and-replace edit(s) to the live browser editor script without resending the whole file, optionally rebuilding and capturing a screenshot. Atomic: if any edit fails to match uniquely, the editor is left unchanged.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
+				"old_text":    map[string]any{"type": "string", "description": "Exact existing text to replace (for a single edit)."},
+				"new_text":    map[string]any{"type": "string", "description": "Replacement text (for a single edit)."},
+				"replace_all": map[string]any{"type": "boolean", "description": "Replace all occurrences instead of requiring a unique match (default false)."},
+				"edits": map[string]any{
+					"type":        "array",
+					"description": "Optional list of sequential {old_text, new_text, replace_all?} edits.",
+					"items": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"old_text":    map[string]any{"type": "string"},
+							"new_text":    map[string]any{"type": "string"},
+							"replace_all": map[string]any{"type": "boolean"},
+						},
+						"required": []string{"old_text", "new_text"},
+					},
+				},
+				"rebuild":     map[string]any{"type": "boolean", "description": "Rebuild the GLB after patching (default true)."},
+				"screenshot":  map[string]any{"type": "boolean", "description": "When true and rebuild succeeds, attach a PNG viewport screenshot to the response."},
+				"bake":        map[string]any{"type": "boolean"},
+				"bake_res":    map[string]any{"type": "integer"},
+				"fast_bake":   map[string]any{"type": "boolean"},
+				"atlas":       map[string]any{"type": "boolean"},
+				"tex_format":  map[string]any{"type": "string", "enum": []string{"png", "ktx2", "uastc", "etc1s"}},
+				"ktx_quality": map[string]any{"type": "integer"},
+				"quantize":    map[string]any{"type": "boolean"},
+				"cull_hidden": map[string]any{"type": "boolean"},
+				"merge_all":   map[string]any{"type": "boolean"},
+				"batch_flat":  map[string]any{"type": "boolean"},
+				"lods":        map[string]any{"type": "integer"},
+				"lod_ratio":   map[string]any{"type": "number"},
+			},
+		},
+	},
+	{
+		Name:        "rebuild",
+		Description: "Trigger a GLB rebuild of the current browser editor code, optionally overriding bake/export settings and attaching a screenshot.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"screenshot":  map[string]any{"type": "boolean", "description": "When true and rebuild succeeds, attach a PNG viewport screenshot to the response."},
 				"bake":        map[string]any{"type": "boolean"},
 				"bake_res":    map[string]any{"type": "integer"},
 				"fast_bake":   map[string]any{"type": "boolean"},
@@ -88,8 +167,21 @@ var mcpTools = []toolDef{
 	},
 	{
 		Name:        "get_scene_info",
-		Description: "Return build stats, glTF materials, VFS assets, camera pose, viewport flags, and shading mode.",
+		Description: "Return build stats, world bounds (min/max/size/center), glTF materials, VFS assets, built-in KTX2 sample assets, camera pose, viewport flags, and shading mode.",
 		InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+	},
+	{
+		Name:        "inspect_scene",
+		Description: "Evaluate the current editor script (or optional code override) without baking textures to return scene/per-part world bounds (min/max/size/center/pivot), triangle counts, watertightness, UV coverage, grounding, pairwise contacts, and assembly lint diagnostics (floating, intersecting, z_fighting, non_watertight, etc.).",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"code":     map[string]any{"type": "string", "description": "Optional .kiln script override (defaults to active editor contents)."},
+				"part":     map[string]any{"type": "string", "description": "Optional part name or group prefix filter."},
+				"lint":     map[string]any{"type": "boolean", "description": "Include contacts and lint issues (default true)."},
+				"contacts": map[string]any{"type": "string", "enum": []string{"all", "cross-group", "none"}, "description": "Pairwise contact filtering mode (default 'all')."},
+			},
+		},
 	},
 	{
 		Name:        "put_asset",
@@ -116,37 +208,98 @@ var mcpTools = []toolDef{
 	},
 	{
 		Name:        "set_view",
-		Description: "Control the live WebGPU camera, shading mode, overlay toggles, or physics simulation.",
+		Description: "Control the live WebGPU camera (named view presets or explicit radians/target), shading mode, overlay toggles, animation/physics playback, and optionally capture a screenshot.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"yaw":          map[string]any{"type": "number"},
-				"pitch":        map[string]any{"type": "number"},
-				"distance":     map[string]any{"type": "number"},
-				"target":       map[string]any{"type": "array", "items": map[string]any{"type": "number"}, "minItems": 3, "maxItems": 3},
-				"reset_camera": map[string]any{"type": "boolean"},
+				"view":         map[string]any{"type": "string", "enum": []string{"iso", "front", "back", "left", "right", "top", "bottom"}, "description": "Named camera angle auto-framed from the scene bounding box."},
+				"zoom":         map[string]any{"type": "number", "description": "Distance multiplier in 0.2..5.0 (smaller = closer; default 1.0)."},
+				"yaw":          map[string]any{"type": "number", "description": "Orbit azimuth angle in RADIANS (0 = +Z front, pi/2 = +X right)."},
+				"pitch":        map[string]any{"type": "number", "description": "Orbit elevation angle in RADIANS (clamped to -1.45..1.45)."},
+				"distance":     map[string]any{"type": "number", "description": "Camera distance from target in meters (0.25..60)."},
+				"target":       map[string]any{"type": "array", "items": map[string]any{"type": "number"}, "minItems": 3, "maxItems": 3, "description": "World-space look-at target [x, y, z] in meters."},
+				"reset_camera": map[string]any{"type": "boolean", "description": "Reset camera to default auto-fitted pose before applying overrides."},
 				"shading_mode": map[string]any{"type": "integer", "description": "0=PBR, 1=Albedo, 2=Normal, 3=Roughness, 4=Metallic, 5=AO."},
-				"grid":         map[string]any{"type": "boolean"},
-				"colliders":    map[string]any{"type": "boolean"},
-				"lights":       map[string]any{"type": "boolean"},
-				"wireframe":    map[string]any{"type": "boolean"},
-				"studio":       map[string]any{"type": "boolean"},
-				"anim_play":    map[string]any{"type": "boolean"},
-				"physics":      map[string]any{"type": "string", "enum": []string{"play", "pause", "drop_test", "reset"}},
+				"grid":         map[string]any{"type": "boolean", "description": "Show/hide ground grid."},
+				"colliders":    map[string]any{"type": "boolean", "description": "Show/hide physics collider wireframes."},
+				"lights":       map[string]any{"type": "boolean", "description": "Show/hide light icons."},
+				"wireframe":    map[string]any{"type": "boolean", "description": "Show/hide triangle wireframe overlay."},
+				"studio":       map[string]any{"type": "boolean", "description": "Enable/disable studio fill lighting."},
+				"anim_play":    map[string]any{"type": "boolean", "description": "Play/pause declarative glTF animations."},
+				"physics":      map[string]any{"type": "string", "enum": []string{"play", "pause", "drop_test", "reset"}, "description": "Control rigid-body physics simulation."},
+				"screenshot":   map[string]any{"type": "boolean", "description": "When true, capture and attach a PNG viewport frame after applying view changes."},
 			},
 		},
 	},
 	{
 		Name:        "capture_screenshot",
-		Description: "Capture a PNG screenshot of the live WebGPU viewport canvas immediately after rendering a frame.",
+		Description: "Capture a PNG screenshot of the live WebGPU viewport canvas immediately after rendering a frame (optionally switching to a named camera view first).",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"view": map[string]any{"type": "string", "enum": []string{"iso", "front", "back", "left", "right", "top", "bottom"}, "description": "Optional named camera preset auto-framed from scene bounds before capture."},
+				"zoom": map[string]any{"type": "number", "description": "Optional distance multiplier in 0.2..5.0 when view is set."},
+			},
+		},
+	},
+	{
+		Name:        "get_share_link",
+		Description: "Generate a compressed shareable ?kiln=... URL for the current editor script so the user can open or share the scene directly.",
 		InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
 	},
+}
+
+var mcpResources = []resourceDef{
+	// 17 progressive Kiln spec topics
+	{URI: "kiln://spec/core", Name: "Kiln Spec: core", Description: "Quickstart syntax, coordinates (Y-up, meters), transforms, pipes, parts/groups, imports, lighting", MimeType: "text/plain"},
+	{URI: "kiln://spec/modeling", Name: "Kiln Spec: modeling", Description: "Primitives, bevels, lathe, sweep, loft, extrude2d, heightfield, arrays", MimeType: "text/plain"},
+	{URI: "kiln://spec/booleans", Name: "Kiln Spec: booleans", Description: "CSG ops (add/+, cut/-, intersect, bisect) and arch/hardware macros", MimeType: "text/plain"},
+	{URI: "kiln://spec/sculpt", Name: "Kiln Spec: sculpt", Description: "Analytic SDF primitives, smin/ssub, displace, sdf_mesh, remesh, decimate", MimeType: "text/plain"},
+	{URI: "kiln://spec/selectors", Name: "Kiln Spec: selectors", Description: "Face/edge/vertex selectors (all, sharp, top, bottom, top_rim, by_tag, normal filters)", MimeType: "text/plain"},
+	{URI: "kiln://spec/curves", Name: "Kiln Spec: curves", Description: "2D/3D splines, bezier, arc2d, offset2d, curve sampling, tubes", MimeType: "text/plain"},
+	{URI: "kiln://spec/geo", Name: "Kiln Spec: geo", Description: "Geometry pipes: scatter_surface, sample_curve, filter_points, jitter, place instancing", MimeType: "text/plain"},
+	{URI: "kiln://spec/rig", Name: "Kiln Spec: rig", Description: "Skeleton bones, joints, IK/skinning, weights, character rigging", MimeType: "text/plain"},
+	{URI: "kiln://spec/deform", Name: "Kiln Spec: deform", Description: "Bend, twist, taper, bulge, noise, lattice/FFD deformations", MimeType: "text/plain"},
+	{URI: "kiln://spec/materials", Name: "Kiln Spec: materials", Description: "Procedural PBR materials, layers/coats, clearcoat, sheen, transmission, emissive, load_mat", MimeType: "text/plain"},
+	{URI: "kiln://spec/tex_nodes", Name: "Kiln Spec: tex_nodes", Description: "Texture node graphs: noises, wood_grain, uneven_bricks, cell_uv, filters, height_ao", MimeType: "text/plain"},
+	{URI: "kiln://spec/presets", Name: "Kiln Spec: presets", Description: "Built-in material presets via preset()", MimeType: "text/plain"},
+	{URI: "kiln://spec/uv", Name: "Kiln Spec: uv", Description: "UV projection modes, unwrapping, weighting, transforms, jitter", MimeType: "text/plain"},
+	{URI: "kiln://spec/trim", Name: "Kiln Spec: trim", Description: "Trim sheets (trim_sheet, strip, trim) and vertex colors", MimeType: "text/plain"},
+	{URI: "kiln://spec/vfx", Name: "Kiln Spec: vfx", Description: "Declarative animations (anim, spin, clip), VFX helpers, flipbooks", MimeType: "text/plain"},
+	{URI: "kiln://spec/expressions", Name: "Kiln Spec: expressions", Description: "Expressions, math, lists, comprehensions, def macros, conditionals", MimeType: "text/plain"},
+	{URI: "kiln://spec/mcp", Name: "Kiln Spec: mcp", Description: "CLI/MCP concepts, lint codes, colliders, glTF export options", MimeType: "text/plain"},
+	// 9 embedded std/*.kiln libraries
+	{URI: "kiln://std/anatomy.kiln", Name: "std/anatomy.kiln", Description: "Organic humanoid/creature base anatomy builders", MimeType: "text/plain"},
+	{URI: "kiln://std/anim.kiln", Name: "std/anim.kiln", Description: "Animation presets (spin, bob, pendulum, windmill, door_swing, breathe, beacon_glow, water_scroll)", MimeType: "text/plain"},
+	{URI: "kiln://std/arch.kiln", Name: "std/arch.kiln", Description: "Architectural helpers (arc_wall, arc_roof, place_on_arc, cobble_path, fence_along, beams)", MimeType: "text/plain"},
+	{URI: "kiln://std/characters.kiln", Name: "std/characters.kiln", Description: "Character builders and painted skin/cloth/leather/hair/eye materials", MimeType: "text/plain"},
+	{URI: "kiln://std/hardware.kiln", Name: "std/hardware.kiln", Description: "Mechanical/prop hardware (bolts, handle_bar, flanges, brackets, rivets)", MimeType: "text/plain"},
+	{URI: "kiln://std/masks.kiln", Name: "std/masks.kiln", Description: "Weathering mask helpers (mask_edge_wear, mask_dirt, mask_dust, mask_rust, mask_ground, mask_drips)", MimeType: "text/plain"},
+	{URI: "kiln://std/materials.kiln", Name: "std/materials.kiln", Description: "Smart PBR materials (smart_moss, smart_rust, smart_edge_chip, smart_grime, smart_stone_wall, smart_aged_bronze, smart_oak_planks, smart_woven_cloth)", MimeType: "text/plain"},
+	{URI: "kiln://std/organic.kiln", Name: "std/organic.kiln", Description: "Organic assets (rock_boulder, rock_crag, mushroom, tree_trunk, canopy_cluster, crystal_cluster, ivy_vine, moss_scatter)", MimeType: "text/plain"},
+	{URI: "kiln://std/vfx.kiln", Name: "std/vfx.kiln", Description: "VFX geometry and emissive/particle material helpers", MimeType: "text/plain"},
+	// 7 playground preset examples
+	{URI: "kiln://examples/treasure_chest", Name: "Example: Treasure Chest", Description: "Trim-sheet oak planks, riveted iron bands, gold lock & ruby", MimeType: "text/plain"},
+	{URI: "kiln://examples/trim_sheet_props", Name: "Example: Trim Sheet Props", Description: "Slatted crates & coopered barrel sharing 2 KTX2 trim sheets", MimeType: "text/plain"},
+	{URI: "kiln://examples/physics_contraption", Name: "Example: Physics Contraption", Description: "Ramp, dominoes & trim-sheet crates with colliders and rigid-body extras", MimeType: "text/plain"},
+	{URI: "kiln://examples/gear_anim", Name: "Example: Clockwork Gears", Description: "Animated brass & steel clockwork gear mechanism", MimeType: "text/plain"},
+	{URI: "kiln://examples/diving_helmet", Name: "Example: Mark V Diving Helmet", Description: "Hammered copper & aged brass helmet with refractive glass on oak plinth", MimeType: "text/plain"},
+	{URI: "kiln://examples/rune_golem", Name: "Example: Mossy Rune Golem", Description: "Analytic SDF sculpt with mossy stone, bronze trim & glowing runes", MimeType: "text/plain"},
+	{URI: "kiln://examples/ktx2_shaderball", Name: "Example: KTX2 Material Shaderball", Description: "External KTX2 UASTC+Zstd and ETC1S shaderballs via load_mat", MimeType: "text/plain"},
 }
 
 var knownTools = func() map[string]bool {
 	m := make(map[string]bool, len(mcpTools))
 	for _, t := range mcpTools {
 		m[t.Name] = true
+	}
+	return m
+}()
+
+var knownResources = func() map[string]bool {
+	m := make(map[string]bool, len(mcpResources))
+	for _, r := range mcpResources {
+		m[r.URI] = true
 	}
 	return m
 }()
@@ -461,7 +614,10 @@ func (s *relayServer) handleRPCMessage(ctx context.Context, token string, req rp
 			ID:      req.ID,
 			Result: map[string]any{
 				"protocolVersion": proto,
-				"capabilities":    map[string]any{"tools": map[string]any{}},
+				"capabilities": map[string]any{
+					"tools":     map[string]any{},
+					"resources": map[string]any{},
+				},
 				"serverInfo": map[string]string{
 					"name":    serverName,
 					"version": serverVersion,
@@ -475,6 +631,99 @@ func (s *relayServer) handleRPCMessage(ctx context.Context, token string, req rp
 			JSONRPC: "2.0",
 			ID:      req.ID,
 			Result:  map[string]any{},
+		}
+
+	case "resources/list":
+		return &rpcResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result:  map[string]any{"resources": mcpResources},
+		}
+
+	case "resources/read":
+		var readParams struct {
+			URI string `json:"uri"`
+		}
+		if err := json.Unmarshal(req.Params, &readParams); err != nil || readParams.URI == "" {
+			return &rpcResponse{
+				JSONRPC: "2.0",
+				ID:      req.ID,
+				Error:   &rpcError{Code: -32602, Message: "Invalid params: uri is required"},
+			}
+		}
+		if !knownResources[readParams.URI] {
+			return &rpcResponse{
+				JSONRPC: "2.0",
+				ID:      req.ID,
+				Error:   &rpcError{Code: -32602, Message: "Unknown resource URI: " + readParams.URI},
+			}
+		}
+		var method string
+		var argsBytes []byte
+		var field string
+		switch {
+		case strings.HasPrefix(readParams.URI, "kiln://spec/"):
+			topic := strings.TrimPrefix(readParams.URI, "kiln://spec/")
+			method = "get_docs"
+			argsBytes, _ = json.Marshal(map[string]string{"topic": topic})
+			field = "text"
+		case strings.HasPrefix(readParams.URI, "kiln://std/"):
+			modPath := "std/" + strings.TrimPrefix(readParams.URI, "kiln://std/")
+			method = "get_docs"
+			argsBytes, _ = json.Marshal(map[string]string{"std": modPath})
+			field = "source"
+		case strings.HasPrefix(readParams.URI, "kiln://examples/"):
+			id := strings.TrimPrefix(readParams.URI, "kiln://examples/")
+			method = "get_examples"
+			argsBytes, _ = json.Marshal(map[string]string{"id": id})
+			field = "code"
+		default:
+			return &rpcResponse{
+				JSONRPC: "2.0",
+				ID:      req.ID,
+				Error:   &rpcError{Code: -32602, Message: "Unknown resource URI: " + readParams.URI},
+			}
+		}
+		rawRes, err := s.hub.Call(ctx, token, method, argsBytes, 30*time.Second)
+		if err != nil {
+			return &rpcResponse{
+				JSONRPC: "2.0",
+				ID:      req.ID,
+				Error:   &rpcError{Code: -32000, Message: err.Error()},
+			}
+		}
+		var obj map[string]any
+		if err := json.Unmarshal(rawRes, &obj); err != nil {
+			return &rpcResponse{
+				JSONRPC: "2.0",
+				ID:      req.ID,
+				Error:   &rpcError{Code: -32000, Message: "Invalid browser response for resource"},
+			}
+		}
+		if okVal, hasOK := obj["ok"].(bool); hasOK && !okVal {
+			msg, _ := obj["error"].(string)
+			if msg == "" {
+				msg = "Failed to load resource"
+			}
+			return &rpcResponse{
+				JSONRPC: "2.0",
+				ID:      req.ID,
+				Error:   &rpcError{Code: -32000, Message: msg},
+			}
+		}
+		text, _ := obj[field].(string)
+		return &rpcResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result: map[string]any{
+				"contents": []map[string]any{
+					{
+						"uri":      readParams.URI,
+						"mimeType": "text/plain",
+						"text":     text,
+					},
+				},
+			},
 		}
 
 	case "tools/list":
@@ -509,8 +758,11 @@ func (s *relayServer) handleRPCMessage(ctx context.Context, token string, req rp
 			}
 		}
 		timeout := 30 * time.Second
-		if callParams.Name == "set_code" || callParams.Name == "rebuild" {
+		switch callParams.Name {
+		case "set_code", "patch_code", "rebuild":
 			timeout = 90 * time.Second
+		case "inspect_scene":
+			timeout = 45 * time.Second
 		}
 		rawRes, err := s.hub.Call(ctx, token, callParams.Name, callParams.Arguments, timeout)
 		if err != nil {
@@ -576,21 +828,64 @@ func (s *relayServer) handleRPCMessage(ctx context.Context, token string, req rp
 			}
 		}
 
-		var pretty bytes.Buffer
-		text := string(rawRes)
-		if len(bytes.TrimSpace(rawRes)) == 0 {
-			text = "null"
-		} else if err := json.Indent(&pretty, rawRes, "", "  "); err == nil {
-			text = pretty.String()
+		isErr := false
+		var content []map[string]any
+		var obj map[string]any
+		if err := json.Unmarshal(rawRes, &obj); err == nil && obj != nil {
+			if okVal, hasOK := obj["ok"].(bool); hasOK && !okVal {
+				isErr = true
+			}
+			if callParams.Name == "get_docs" && !isErr {
+				if docText, ok := obj["text"].(string); ok {
+					content = []map[string]any{{"type": "text", "text": docText}}
+				} else if srcText, ok := obj["source"].(string); ok {
+					content = []map[string]any{{"type": "text", "text": srcText}}
+				}
+			} else if callParams.Name == "get_examples" && !isErr {
+				if codeText, ok := obj["code"].(string); ok {
+					exName, _ := obj["name"].(string)
+					exID, _ := obj["id"].(string)
+					header := fmt.Sprintf("# Example: %s (%s)\n", exName, exID)
+					content = []map[string]any{{"type": "text", "text": header + codeText}}
+				}
+			}
+			if content == nil {
+				if shotObj, ok := obj["screenshot"].(map[string]any); ok {
+					if b64, ok := shotObj["pngBase64"].(string); ok && b64 != "" {
+						content = append(content, map[string]any{
+							"type":     "image",
+							"mimeType": "image/png",
+							"data":     b64,
+						})
+						delete(obj, "screenshot")
+					}
+				}
+				encoded, err := json.MarshalIndent(obj, "", "  ")
+				text := string(rawRes)
+				if err == nil {
+					text = string(encoded)
+				}
+				content = append(content, map[string]any{"type": "text", "text": text})
+			}
+		} else {
+			var pretty bytes.Buffer
+			text := string(rawRes)
+			if len(bytes.TrimSpace(rawRes)) == 0 {
+				text = "null"
+			} else if err := json.Indent(&pretty, rawRes, "", "  "); err == nil {
+				text = pretty.String()
+			}
+			content = []map[string]any{{"type": "text", "text": text}}
+		}
+
+		res := map[string]any{"content": content}
+		if isErr {
+			res["isError"] = true
 		}
 		return &rpcResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,
-			Result: map[string]any{
-				"content": []map[string]any{
-					{"type": "text", "text": text},
-				},
-			},
+			Result:  res,
 		}
 
 	default:
@@ -731,10 +1026,14 @@ func (s *relayServer) handleMCPGet(w http.ResponseWriter, r *http.Request, token
 	fmt.Fprintf(&b, "curl -sS -X POST %q \\\n", postURL)
 	fmt.Fprintf(&b, "  -H 'Content-Type: application/json' \\\n")
 	fmt.Fprintf(&b, "  -d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{}}'\n")
+	fmt.Fprintf(&b, "\nQuick curl example (read Kiln quickstart docs):\n")
+	fmt.Fprintf(&b, "curl -sS -X POST %q \\\n", postURL)
+	fmt.Fprintf(&b, "  -H 'Content-Type: application/json' \\\n")
+	fmt.Fprintf(&b, "  -d '{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"get_docs\",\"arguments\":{\"topic\":\"core\"}}}'\n")
 	fmt.Fprintf(&b, "\nQuick curl example (read current code):\n")
 	fmt.Fprintf(&b, "curl -sS -X POST %q \\\n", postURL)
 	fmt.Fprintf(&b, "  -H 'Content-Type: application/json' \\\n")
-	fmt.Fprintf(&b, "  -d '{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"get_code\",\"arguments\":{}}}'\n")
+	fmt.Fprintf(&b, "  -d '{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"get_code\",\"arguments\":{}}}'\n")
 
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")

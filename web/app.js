@@ -26,6 +26,74 @@ const KILN_FLAG_FAST_BAKE = 1 << 8;
 const KILN_FLAG_BATCH_FLAT = 1 << 9;
 const KILN_FLAG_NO_AO = 1 << 10;
 
+// Kiln WASM inspect flags (kiln/src/wasm/api.c3)
+const KILN_INSPECT_LINT = 1 << 0;
+const KILN_INSPECT_CROSS_GROUP = 1 << 1;
+const KILN_INSPECT_NO_CONTACTS = 1 << 2;
+
+const SPEC_TOPICS = [
+	{ topic: 'core', summary: 'Quickstart syntax, coordinates (Y-up, meters), transforms, pipes, parts/groups, imports, lighting' },
+	{ topic: 'modeling', summary: 'Primitives (box, cyl, cone, sphere, torus, lathe, sweep, loft, extrude2d, heightfield), bevels, arrays' },
+	{ topic: 'booleans', summary: 'CSG ops (add/+, cut/-, intersect, bisect) and architectural/hardware macros' },
+	{ topic: 'sculpt', summary: 'Analytic SDF primitives, smooth blend (smin/ssub), displace, sdf_mesh, remesh, decimate' },
+	{ topic: 'selectors', summary: 'Face/edge/vertex selectors (all, sharp, top, bottom, top_rim, by_tag, normal filters)' },
+	{ topic: 'curves', summary: '2D/3D splines, bezier, arc2d, offset2d, curve sampling, tubes' },
+	{ topic: 'geo', summary: 'Geometry pipes: surface scattering, curve sampling, point filtering, jitter, GPU instancing (place)' },
+	{ topic: 'rig', summary: 'Skeleton bones, joints, IK/skinning, weights, character rigging' },
+	{ topic: 'deform', summary: 'Bend, twist, taper, bulge, noise, lattice/FFD deformations' },
+	{ topic: 'materials', summary: 'Procedural PBR materials, layers/coats, clearcoat, sheen, transmission, emissive, load_mat' },
+	{ topic: 'tex_nodes', summary: 'Texture node graphs: noises, patterns, wood_grain, uneven_bricks, cell_uv, filters, height_ao' },
+	{ topic: 'presets', summary: 'Built-in material presets via preset("name", ...)' },
+	{ topic: 'uv', summary: 'UV projection modes, unwrapping, weighting, transforms, jitter' },
+	{ topic: 'trim', summary: 'Trim sheets (trim_sheet, strip, trim), vertex colors (vcolor_ao, vcolor_jitter, paint_vcolor)' },
+	{ topic: 'vfx', summary: 'Declarative animations (anim, spin, clip), VFX helpers, flipbooks' },
+	{ topic: 'expressions', summary: 'Language expressions, math functions, lists, comprehensions, def macros, conditionals' },
+	{ topic: 'mcp', summary: 'CLI/MCP concepts, lint codes, colliders, glTF export options' },
+];
+
+const STD_MODULES = [
+	{ path: 'std/anatomy.kiln', name: 'anatomy', summary: 'Organic humanoid/creature base anatomy builders' },
+	{ path: 'std/anim.kiln', name: 'anim', summary: 'Animation presets (spin, bob, pendulum, windmill, door_swing, breathe, beacon_glow, water_scroll)' },
+	{ path: 'std/arch.kiln', name: 'arch', summary: 'Architectural helpers (arc_wall, arc_roof, place_on_arc, cobble_path, fence_along, beams)' },
+	{ path: 'std/characters.kiln', name: 'characters', summary: 'Character builders and painted skin/cloth/leather/hair/eye materials' },
+	{ path: 'std/hardware.kiln', name: 'hardware', summary: 'Mechanical/prop hardware (bolts, handle_bar, flanges, brackets, rivets)' },
+	{ path: 'std/masks.kiln', name: 'masks', summary: 'Weathering mask helpers (mask_edge_wear, mask_dirt, mask_dust, mask_rust, mask_ground, mask_drips)' },
+	{ path: 'std/materials.kiln', name: 'materials', summary: 'Smart PBR materials (smart_moss, smart_rust, smart_edge_chip, smart_grime, smart_stone_wall, smart_aged_bronze, smart_oak_planks, smart_woven_cloth)' },
+	{ path: 'std/organic.kiln', name: 'organic', summary: 'Organic assets (rock_boulder, rock_crag, mushroom, tree_trunk, canopy_cluster, crystal_cluster, ivy_vine, moss_scatter)' },
+	{ path: 'std/vfx.kiln', name: 'vfx', summary: 'VFX geometry & emissive/particle material helpers' },
+];
+
+const BUILTIN_SAMPLES = [
+	{
+		path: 'samples/wood_trim.ktx2',
+		format: 'KTX2',
+		size: '512x512',
+		auto_load: true,
+		description: '4 horizontal wood trim strips: oak_plank (v=0.00..0.25), chestnut_plank (0.25..0.50), dark_beam (0.50..0.75), pale_pine (0.75..1.00).',
+	},
+	{
+		path: 'samples/iron_trim.ktx2',
+		format: 'KTX2',
+		size: '512x512',
+		auto_load: true,
+		description: '4 horizontal metal trim strips: iron_hoop (v=0.00..0.25), wrought_iron (0.25..0.50), rusted_iron (0.50..0.75), aged_brass (0.75..1.00).',
+	},
+	{
+		path: 'samples/cobble_pbr.ktx2',
+		format: 'KTX2',
+		size: 'UASTC+Zstd',
+		auto_load: true,
+		description: '3-layer tileable cobblestone PBR pack (basecolor/height, normal, roughness).',
+	},
+	{
+		path: 'samples/terracotta_tile.ktx2',
+		format: 'KTX2',
+		size: 'ETC1S',
+		auto_load: true,
+		description: 'Tileable glazed terracotta tile texture.',
+	},
+];
+
 const TEX_FORMAT_ORD = {
 	png: 0,
 	ktx2: 1,
@@ -946,6 +1014,122 @@ function getCameraState() {
 	}
 }
 
+function getSceneBounds() {
+	if (!viewerReady || !viewer.viewer_get_bounds) return null;
+	const ptr = viewer.viewer_alloc(24);
+	try {
+		viewer.viewer_get_bounds(ptr);
+		const f = new Float32Array(viewer.memory.buffer, ptr, 6);
+		for (let i = 0; i < 6; i++) {
+			if (!Number.isFinite(f[i])) return null;
+		}
+		const min = [f[0], f[1], f[2]];
+		const max = [f[3], f[4], f[5]];
+		const size = [max[0] - min[0], max[1] - min[1], max[2] - min[2]];
+		const center = [(min[0] + max[0]) * 0.5, (min[1] + max[1]) * 0.5, (min[2] + max[2]) * 0.5];
+		return { min, max, size, center };
+	} finally {
+		viewer.viewer_free(ptr);
+	}
+}
+
+const CAMERA_VIEW_ANGLES = {
+	iso: { yaw: 0.62, pitch: 0.38 },
+	front: { yaw: 0.0, pitch: 0.08 },
+	back: { yaw: Math.PI, pitch: 0.08 },
+	right: { yaw: Math.PI * 0.5, pitch: 0.08 },
+	left: { yaw: -Math.PI * 0.5, pitch: 0.08 },
+	top: { yaw: 0.0, pitch: 1.42 },
+	bottom: { yaw: 0.0, pitch: -1.42 },
+};
+
+function computeCameraForView(viewName, zoom = 1.0) {
+	const key = String(viewName || '').trim().toLowerCase();
+	const angles = CAMERA_VIEW_ANGLES[key];
+	if (!angles) {
+		throw new Error(`Unknown view '${viewName}'. Valid views: ${Object.keys(CAMERA_VIEW_ANGLES).join(', ')}`);
+	}
+	const bounds = getSceneBounds() ?? {
+		min: [-0.5, 0.0, -0.5],
+		max: [0.5, 1.0, 0.5],
+		size: [1.0, 1.0, 1.0],
+		center: [0.0, 0.5, 0.0],
+	};
+	const extX = bounds.size[0] * 0.5;
+	const extY = bounds.size[1] * 0.5;
+	const extZ = bounds.size[2] * 0.5;
+	let radius = Math.hypot(extX, extY, extZ);
+	if (!Number.isFinite(radius) || radius < 0.2) radius = 1.0;
+	const z = Number.isFinite(zoom) ? Math.max(0.2, Math.min(5.0, zoom)) : 1.0;
+	const distance = Math.max(0.25, Math.min(60.0, radius * 2.45 * z));
+	return {
+		yaw: angles.yaw,
+		pitch: angles.pitch,
+		distance,
+		target: bounds.center,
+	};
+}
+
+async function maybeEnsureSamplesForSource(source) {
+	if (!scriptUsesSamples(source)) return;
+	try {
+		await vfs.ensureSamplePack();
+	} catch (err) {
+		showConsole(`Failed to load sample KTX2 pack: ${err?.message ?? err}`, false);
+	}
+}
+
+function countOccurrences(haystack, needle) {
+	let count = 0;
+	let pos = 0;
+	while (true) {
+		const idx = haystack.indexOf(needle, pos);
+		if (idx === -1) break;
+		count++;
+		pos = idx + needle.length;
+	}
+	return count;
+}
+
+function applyEditsToSource(source, params = {}) {
+	let edits;
+	if (Array.isArray(params.edits)) {
+		edits = params.edits;
+	} else if (params.old_text !== undefined || params.new_text !== undefined) {
+		edits = [{ old_text: params.old_text, new_text: params.new_text, replace_all: params.replace_all }];
+	} else {
+		return { ok: false, error: 'Provide either edits[] or old_text + new_text' };
+	}
+	if (edits.length === 0) {
+		return { ok: false, error: 'edits list cannot be empty' };
+	}
+	let next = source;
+	for (let i = 0; i < edits.length; i++) {
+		const edit = edits[i];
+		const oldText = edit?.old_text;
+		const newText = edit?.new_text;
+		const replaceAll = Boolean(edit?.replace_all ?? params.replace_all);
+		if (typeof oldText !== 'string' || oldText.length === 0) {
+			return { ok: false, error: `Edit #${i + 1}: old_text must be a non-empty string` };
+		}
+		if (typeof newText !== 'string') {
+			return { ok: false, error: `Edit #${i + 1}: new_text must be a string` };
+		}
+		const count = countOccurrences(next, oldText);
+		if (count === 0) {
+			return { ok: false, error: `Edit #${i + 1}: old_text not found in editor` };
+		}
+		if (count > 1 && !replaceAll) {
+			return { ok: false, error: `Edit #${i + 1}: old_text matched ${count} times; include more surrounding context or set replace_all=true` };
+		}
+		next = replaceAll ? next.split(oldText).join(newText) : (() => {
+			const idx = next.indexOf(oldText);
+			return next.slice(0, idx) + newText + next.slice(idx + oldText.length);
+		})();
+	}
+	return { ok: true, next, editsApplied: edits.length };
+}
+
 async function renderFallbackPreview(source, bakeRes, kilnFlags) {
 	const rect = els.fallbackCanvas.parentElement.getBoundingClientRect();
 	const w = Math.max(128, Math.min(512, Math.floor(rect.width)));
@@ -1250,18 +1434,47 @@ const mcpClient = new McpClient({
 			setDirty(true);
 			updateGutter();
 			applyBuildOverrides(params);
+			await maybeEnsureSamplesForSource(params.code);
 			if (params.rebuild === false) {
 				return { ok: true, rebuilt: false };
 			}
 			const r = await rebuild();
+			if (params.screenshot === true && r.ok) {
+				return { ...r, rebuilt: true, screenshot: await requestScreenshot() };
+			}
 			return { ...r, rebuilt: true };
+		},
+		patch_code: async (params) => {
+			const patched = applyEditsToSource(els.editor.value, params);
+			if (!patched.ok) {
+				return { ok: false, error: patched.error, rebuilt: false };
+			}
+			els.editor.value = patched.next;
+			setDirty(true);
+			updateGutter();
+			applyBuildOverrides(params);
+			await maybeEnsureSamplesForSource(patched.next);
+			if (params.rebuild === false) {
+				return { ok: true, edits_applied: patched.editsApplied, rebuilt: false };
+			}
+			const r = await rebuild();
+			if (params.screenshot === true && r.ok) {
+				return { ...r, edits_applied: patched.editsApplied, rebuilt: true, screenshot: await requestScreenshot() };
+			}
+			return { ...r, edits_applied: patched.editsApplied, rebuilt: true };
 		},
 		rebuild: async (params) => {
 			applyBuildOverrides(params);
-			return rebuild();
+			await maybeEnsureSamplesForSource(els.editor.value);
+			const r = await rebuild();
+			if (params?.screenshot === true && r.ok) {
+				return { ...r, screenshot: await requestScreenshot() };
+			}
+			return r;
 		},
 		get_scene_info: async () => ({
 			stats: lastInfo,
+			bounds: getSceneBounds(),
 			image_summary: lastImageSummary,
 			export_settings: { ...exportSettings },
 			materials: lastMaterials.map(({ index, name, metallic, roughness, clearcoat, transmission, ior, badges, textures }) => ({
@@ -1269,11 +1482,89 @@ const mcpClient = new McpClient({
 				textures: textures.map((t) => t.slot),
 			})),
 			assets: vfs.list(),
+			builtin_samples: BUILTIN_SAMPLES,
 			camera: getCameraState(),
 			flags: { ...flagState, anim_play: animPlaying, physics_playing: physPlaying },
 			shading_mode: Number(els.shadingSelect.value),
 			in_material_preview: inMaterialPreview,
 		}),
+		inspect_scene: async (params) => {
+			const source = typeof params?.code === 'string' ? params.code : els.editor.value;
+			await maybeEnsureSamplesForSource(source);
+			let flags = 0;
+			if (params?.lint !== false) flags |= KILN_INSPECT_LINT;
+			const contactsMode = String(params?.contacts ?? 'all').toLowerCase();
+			if (contactsMode === 'cross-group' || contactsMode === 'cross_group') flags |= KILN_INSPECT_CROSS_GROUP;
+			if (contactsMode === 'none') flags |= KILN_INSPECT_NO_CONTACTS;
+			const res = await callWorker({
+				type: 'inspect',
+				source,
+				part: String(params?.part ?? ''),
+				flags,
+			});
+			if (!res.ok) return { ok: false, error: res.error, elapsedMs: res.elapsedMs };
+			return { ok: true, elapsedMs: res.elapsedMs, ...res.report };
+		},
+		get_docs: async (params) => {
+			let stdArg = typeof params?.std === 'string' ? params.std.trim() : '';
+			const topicArg = typeof params?.topic === 'string' ? params.topic.trim() : '';
+			if (!stdArg && topicArg.toLowerCase().startsWith('std/')) {
+				stdArg = topicArg;
+			}
+			if (stdArg) {
+				if (stdArg.toLowerCase() === 'list') {
+					return { ok: true, std_modules: STD_MODULES };
+				}
+				const res = await callWorker({ type: 'get_std', name: stdArg });
+				if (!res.ok) return { ok: false, error: res.error };
+				return { ok: true, module: stdArg, source: res.text };
+			}
+			if (topicArg.toLowerCase() === 'topics') {
+				return {
+					ok: true,
+					topics: SPEC_TOPICS,
+					std_modules: STD_MODULES,
+					builtin_samples: BUILTIN_SAMPLES,
+					examples: PRESETS.map((p) => ({
+						id: p.id,
+						name: p.name,
+						requires_samples: Boolean(p.requiresSamples),
+					})),
+				};
+			}
+			const topic = topicArg || 'core';
+			const res = await callWorker({ type: 'get_spec', topic });
+			if (!res.ok) return { ok: false, error: res.error };
+			return { ok: true, topic, text: res.text };
+		},
+		get_examples: async (params) => {
+			const idArg = typeof params?.id === 'string' ? params.id.trim() : '';
+			if (!idArg) {
+				return {
+					ok: true,
+					examples: PRESETS.map((p) => ({
+						id: p.id,
+						name: p.name,
+						requires_samples: Boolean(p.requiresSamples),
+						lines: p.source.split('\n').length,
+					})),
+				};
+			}
+			const preset = PRESETS.find((p) => p.id.toLowerCase() === idArg.toLowerCase());
+			if (!preset) {
+				return {
+					ok: false,
+					error: `Unknown example id '${idArg}'. Available: ${PRESETS.map((p) => p.id).join(', ')}`,
+				};
+			}
+			return {
+				ok: true,
+				id: preset.id,
+				name: preset.name,
+				requires_samples: Boolean(preset.requiresSamples),
+				code: preset.source,
+			};
+		},
 		put_asset: async (params) => {
 			const target = normalizeVfsPath(params.path);
 			if (!target) throw new Error('path is required');
@@ -1289,13 +1580,25 @@ const mcpClient = new McpClient({
 			if (params.reset_camera && viewerReady) {
 				viewer.viewer_reset_camera();
 			}
-			if (viewerReady && (params.yaw != null || params.pitch != null || params.distance != null || Array.isArray(params.target))) {
+			if (viewerReady && typeof params.view === 'string' && params.view.trim()) {
+				const preset = computeCameraForView(params.view, params.zoom != null ? Number(params.zoom) : 1.0);
+				const t = Array.isArray(params.target) && params.target.length === 3 ? params.target : preset.target;
+				viewer.viewer_set_camera(
+					params.yaw ?? preset.yaw,
+					params.pitch ?? preset.pitch,
+					params.distance ?? preset.distance,
+					t[0], t[1], t[2]
+				);
+			} else if (viewerReady && (params.yaw != null || params.pitch != null || params.distance != null || Array.isArray(params.target) || params.zoom != null)) {
 				const cur = getCameraState() ?? { yaw: 0.62, pitch: 0.38, distance: 3.2, target: [0, 0.5, 0] };
 				const t = Array.isArray(params.target) && params.target.length === 3 ? params.target : cur.target;
+				const scaledDist = params.zoom != null && Number.isFinite(Number(params.zoom))
+					? Math.max(0.25, Math.min(60.0, cur.distance * Math.max(0.2, Math.min(5.0, Number(params.zoom)))))
+					: cur.distance;
 				viewer.viewer_set_camera(
 					params.yaw ?? cur.yaw,
 					params.pitch ?? cur.pitch,
-					params.distance ?? cur.distance,
+					params.distance ?? scaledDist,
 					t[0], t[1], t[2]
 				);
 			}
@@ -1340,9 +1643,38 @@ const mcpClient = new McpClient({
 				}
 			}
 			requestRender();
-			return { ok: true, camera: getCameraState() };
+			if (params.screenshot === true) {
+				const screenshot = await requestScreenshot();
+				return { ok: true, camera: getCameraState(), bounds: getSceneBounds(), screenshot };
+			}
+			return { ok: true, camera: getCameraState(), bounds: getSceneBounds() };
 		},
-		capture_screenshot: async () => requestScreenshot(),
+		capture_screenshot: async (params) => {
+			if (viewerReady && typeof params?.view === 'string' && params.view.trim()) {
+				const preset = computeCameraForView(params.view, params.zoom != null ? Number(params.zoom) : 1.0);
+				viewer.viewer_set_camera(preset.yaw, preset.pitch, preset.distance, preset.target[0], preset.target[1], preset.target[2]);
+				requestRender();
+			}
+			const shot = await requestScreenshot();
+			return { ...shot, camera: getCameraState() };
+		},
+		get_share_link: async () => {
+			const source = els.editor.value;
+			const encoded = await encodeKilnScript(source);
+			const url = buildShareUrl(encoded, location);
+			const sourceBytes = new TextEncoder().encode(source).byteLength;
+			return {
+				ok: true,
+				url,
+				chars: url.length,
+				mode: encoded.startsWith('z1.') ? 'deflate-raw' : 'raw',
+				source_bytes: sourceBytes,
+				encoded_chars: encoded.length,
+				uses_samples: scriptUsesSamples(source),
+				unshared_assets: findUnsharedAssetRefs(source),
+				long_url_warning: url.length > LONG_URL_WARN_CHARS,
+			};
+		},
 	},
 });
 

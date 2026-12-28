@@ -149,6 +149,17 @@ fn void viewer_get_camera(float* out6) @cname("viewer_get_camera") @wasm
 	out6[5] = g.cam.target.z;
 }
 
+fn void viewer_get_bounds(float* out6) @cname("viewer_get_bounds") @wasm
+{
+	if (!g.ready || out6 == null) return;
+	out6[0] = g.scene.bounds_min.x;
+	out6[1] = g.scene.bounds_min.y;
+	out6[2] = g.scene.bounds_min.z;
+	out6[3] = g.scene.bounds_max.x;
+	out6[4] = g.scene.bounds_max.y;
+	out6[5] = g.scene.bounds_max.z;
+}
+
 fn void viewer_set_shading_mode(uint mode) @cname("viewer_set_shading_mode") @wasm
 {
 	ensure_app();

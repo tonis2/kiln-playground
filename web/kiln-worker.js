@@ -120,6 +120,91 @@ self.onmessage = async ({ data }) => {
 			}
 			return;
 		}
+		if (data.type === 'get_spec') {
+			if (!w.kiln_get_spec) {
+				self.postMessage({ id, ok: false, error: 'kiln_get_spec not exported', elapsedMs: performance.now() - t0 });
+				return;
+			}
+			const tBytes = enc.encode(data.topic ?? '');
+			const tPtr = tBytes.length > 0 ? w.kiln_alloc(tBytes.length) : 0;
+			try {
+				if (tBytes.length > 0) new Uint8Array(w.memory.buffer, tPtr, tBytes.length).set(tBytes);
+				const rc = w.kiln_get_spec(tPtr, tBytes.length);
+				const elapsedMs = performance.now() - t0;
+				if (rc !== 0) {
+					const err = dec.decode(readBytes(w.kiln_error_ptr, w.kiln_error_len)) || `Spec lookup failed (code ${rc})`;
+					self.postMessage({ id, ok: false, code: rc, error: err, elapsedMs });
+					return;
+				}
+				const text = dec.decode(readBytes(w.kiln_result_ptr, w.kiln_result_len));
+				self.postMessage({ id, ok: true, type: 'get_spec', text, elapsedMs });
+			} finally {
+				if (tPtr) w.kiln_free(tPtr);
+				w.kiln_reset();
+			}
+			return;
+		}
+		if (data.type === 'get_std') {
+			if (!w.kiln_get_std) {
+				self.postMessage({ id, ok: false, error: 'kiln_get_std not exported', elapsedMs: performance.now() - t0 });
+				return;
+			}
+			const nBytes = enc.encode(data.name ?? '');
+			const nPtr = nBytes.length > 0 ? w.kiln_alloc(nBytes.length) : 0;
+			try {
+				if (nBytes.length > 0) new Uint8Array(w.memory.buffer, nPtr, nBytes.length).set(nBytes);
+				const rc = w.kiln_get_std(nPtr, nBytes.length);
+				const elapsedMs = performance.now() - t0;
+				if (rc !== 0) {
+					const err = dec.decode(readBytes(w.kiln_error_ptr, w.kiln_error_len)) || `Std lookup failed (code ${rc})`;
+					self.postMessage({ id, ok: false, code: rc, error: err, elapsedMs });
+					return;
+				}
+				const text = dec.decode(readBytes(w.kiln_result_ptr, w.kiln_result_len));
+				self.postMessage({ id, ok: true, type: 'get_std', text, elapsedMs });
+			} finally {
+				if (nPtr) w.kiln_free(nPtr);
+				w.kiln_reset();
+			}
+			return;
+		}
+		if (data.type === 'inspect') {
+			if (!w.kiln_inspect_json) {
+				self.postMessage({ id, ok: false, error: 'kiln_inspect_json not exported', elapsedMs: performance.now() - t0 });
+				return;
+			}
+			const sBytes = enc.encode(data.source ?? '');
+			const pBytes = enc.encode(data.part ?? '');
+			const sPtr = sBytes.length > 0 ? w.kiln_alloc(sBytes.length) : 0;
+			const pPtr = pBytes.length > 0 ? w.kiln_alloc(pBytes.length) : 0;
+			try {
+				if (sBytes.length > 0 && sPtr === 0) {
+					self.postMessage({ id, ok: false, error: 'WASM allocation failed', elapsedMs: performance.now() - t0 });
+					return;
+				}
+				if (pBytes.length > 0 && pPtr === 0) {
+					self.postMessage({ id, ok: false, error: 'WASM allocation failed', elapsedMs: performance.now() - t0 });
+					return;
+				}
+				if (sBytes.length > 0) new Uint8Array(w.memory.buffer, sPtr, sBytes.length).set(sBytes);
+				if (pBytes.length > 0) new Uint8Array(w.memory.buffer, pPtr, pBytes.length).set(pBytes);
+				const rc = w.kiln_inspect_json(sPtr, sBytes.length, pPtr, pBytes.length, data.flags ?? 1);
+				const elapsedMs = performance.now() - t0;
+				if (rc !== 0) {
+					const err = dec.decode(readBytes(w.kiln_error_ptr, w.kiln_error_len)) || `Inspect failed (code ${rc})`;
+					self.postMessage({ id, ok: false, code: rc, error: err, elapsedMs });
+					return;
+				}
+				const raw = dec.decode(readBytes(w.kiln_result_ptr, w.kiln_result_len));
+				const report = raw ? JSON.parse(raw) : {};
+				self.postMessage({ id, ok: true, type: 'inspect', report, elapsedMs });
+			} finally {
+				if (sPtr) w.kiln_free(sPtr);
+				if (pPtr) w.kiln_free(pPtr);
+				w.kiln_reset();
+			}
+			return;
+		}
 
 		const srcBytes = enc.encode(data.source ?? '');
 		const ptr = w.kiln_alloc(srcBytes.length);
