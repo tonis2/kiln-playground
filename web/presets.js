@@ -47,9 +47,9 @@ LID_SEGS = 24
 
 material old_gold {
   sc = scratches(scale=30, layers=4, length=0.5, width=0.03)
-  pbr(color=metal_f0("gold"), rough=0.20 + sc * 0.12 + 0.06 * fbm(18, 3), metal=1.0,
+  pbr(color=metal_f0("gold"), rough=0.16 + sc * 0.12 + 0.05 * fbm(18, 3), metal=1.0,
       detail=-sc * 0.01 + hammered(scale=26, depth=0.5) * 0.01)
-    | coat(color="#3a2a10", rough=0.85, metal=0.0, mask=clamp(cavity * 0.8 + (1 - ao) * 0.4, 0, 0.8))
+    | coat(color="#3a2a10", rough=0.85, metal=0.0, mask=clamp(cavity * 0.65 + (1 - ao) * 0.25, 0, 0.65))
 }
 
 material ruby = pbr(color="#e64058", rough=0.04, metal=0.0)
@@ -145,11 +145,11 @@ _lid_straps = merge([
     | cut(cyl(R - 0.002, 0.092, segs=LID_SEGS, axis=x))
     | bisect(normal=(0, -1, 0), offset=0, cap=true)
     | flat()
+    | trim(iron_trim, "iron_hoop", proj="cylindrical", axis=x, fit="square", apply_mat=true)
+    | trim(iron_trim, "wrought_iron", faces=left + right + bottom, proj="box", fit="meter", apply_mat=true)
     | move(x=x, y=H)
   for x in band_x
 ])
-  | trim(iron_trim, "iron_hoop", proj="cylindrical", axis=x, fit="square", apply_mat=true)
-  | trim(iron_trim, "wrought_iron", faces=left + right + bottom, proj="box", fit="meter", apply_mat=true)
 
 _g = 0.072
 _corner_guards = box(_g, H, _g, anchor=bottom)
@@ -194,7 +194,7 @@ gold_trim = merge([_lock_plate + _gem_setting, _coins, _gold_loose]) | mat(old_g
 gem = icosphere(0.026, subdiv=1)
   | scale(1, 1, 0.62)
   | flat()
-  | move(0, H + 0.035, R + 0.051)
+  | move(0, H + 0.035, R + 0.047)
   | mat(ruby)
 
 sun  = dir_light(color="#fff4e0", intensity=3.2, dir=(-0.5, -0.9, -0.6))

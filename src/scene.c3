@@ -294,6 +294,9 @@ struct SceneMaterial
 	float[3] sheen_color;
 	float sheen_roughness;
 	float[3] volume_attenuation;
+	float volume_thickness;
+	float volume_attenuation_dist;
+	float dispersion;
 	uint flags;
 	bool transparent;
 	int base_color_tex;
@@ -922,11 +925,16 @@ fn void? Scene.load_glb(&self, char[] glb_bytes) => @pool()
 		if (gm.volume.present)
 		{
 			sm.volume_attenuation = { gm.volume.attenuation_color.x, gm.volume.attenuation_color.y, gm.volume.attenuation_color.z };
+			sm.volume_thickness = gm.volume.thickness_factor;
+			sm.volume_attenuation_dist = gm.volume.attenuation_distance;
 		}
 		else
 		{
 			sm.volume_attenuation = { 1.0f, 1.0f, 1.0f };
+			sm.volume_thickness = 0.0f;
+			sm.volume_attenuation_dist = 0.0f;
 		}
+		sm.dispersion = (gm.has_dispersion && gm.dispersion > 0.0f) ? gm.dispersion : 0.0f;
 
 		sm.flags = 0;
 		if (gm.unlit) sm.flags |= MAT_FLAG_UNLIT;

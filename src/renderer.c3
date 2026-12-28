@@ -139,6 +139,7 @@ struct Renderer
 	wgpu::RenderPipeline pipe_opaque;
 	wgpu::RenderPipeline pipe_opaque_2s;
 	wgpu::RenderPipeline pipe_trans;
+	wgpu::RenderPipeline pipe_trans_2s;
 	wgpu::RenderPipeline pipe_line;
 
 	List {GpuTexture} gpu_textures;
@@ -168,14 +169,25 @@ fn void on_device(wgpu::RequestDeviceStatus status, wgpu::Device device, wgpu::S
 	((DeviceResult*)ud1).device = device;
 }
 
-fn GpuTexture create_rgba_texture(wgpu::Device device, wgpu::Queue queue, uint w, uint h, char* data) @local
+fn GpuTexture create_rgba_texture(wgpu::Device device, wgpu::Queue queue, uint w, uint h, char* data, bool is_normal = false) @local => @pool()
 {
+	const uint MAX_MIPS = 5;
+	uint mip_count = 1;
+	uint mw = w;
+	uint mh = h;
+	while ((mw > 1 || mh > 1) && mip_count < MAX_MIPS)
+	{
+		mw = mw > 1 ? mw / 2 : 1;
+		mh = mh > 1 ? mh / 2 : 1;
+		mip_count++;
+	}
+
 	wgpu::TextureDescriptor desc = {
 		.usage = wgpu::TEXTURE_USAGE_TEXTURE_BINDING | wgpu::TEXTURE_USAGE_COPY_DST,
 		.dimension = wgpu::TEXTURE_DIMENSION_2D,
 		.size = { .width = w, .height = h, .depth_or_array_layers = 1 },
 		.format = wgpu::TEXTURE_FORMAT_RGBA8_UNORM,
-		.mip_level_count = 1,
+		.mip_level_count = mip_count,
 		.sample_count = 1,
 	};
 	wgpu::Texture tex = wgpu::deviceCreateTexture(device, &desc);
@@ -183,6 +195,79 @@ fn GpuTexture create_rgba_texture(wgpu::Device device, wgpu::Queue queue, uint w
 	wgpu::TexelCopyBufferLayout layout = { .offset = 0, .bytes_per_row = w * 4, .rows_per_image = h };
 	wgpu::Extent3D ext = { .width = w, .height = h, .depth_or_array_layers = 1 };
 	wgpu::queueWriteTexture(queue, &dst, data, (usz)w * (usz)h * 4, &layout, &ext);
+
+	if (mip_count > 1)
+	{
+		uint cw = w;
+		uint ch = h;
+		uint first_nw = w > 1 ? w / 2 : 1;
+		uint first_nh = h > 1 ? h / 2 : 1;
+		sz half_bytes = (sz)first_nw * (sz)first_nh * 4;
+		char[] buf_a = mem::talloc_array(char, half_bytes);
+		char[] buf_b = mem::talloc_array(char, half_bytes);
+		char* src_ptr = data;
+		for (uint level = 1; level < mip_count; level++)
+		{
+			uint nw = cw > 1 ? cw / 2 : 1;
+			uint nh = ch > 1 ? ch / 2 : 1;
+			char[] dst_buf = (level & 1u) != 0 ? buf_a : buf_b;
+			for (uint y = 0; y < nh; y++)
+			{
+				uint sy0 = y * 2;
+				uint sy1 = sy0 + 1 < ch ? sy0 + 1 : ch - 1;
+				for (uint x = 0; x < nw; x++)
+				{
+					uint sx0 = x * 2;
+					uint sx1 = sx0 + 1 < cw ? sx0 + 1 : cw - 1;
+					sz i00 = ((sz)sy0 * (sz)cw + (sz)sx0) * 4;
+					sz i10 = ((sz)sy0 * (sz)cw + (sz)sx1) * 4;
+					sz i01 = ((sz)sy1 * (sz)cw + (sz)sx0) * 4;
+					sz i11 = ((sz)sy1 * (sz)cw + (sz)sx1) * 4;
+					sz oi = ((sz)y * (sz)nw + (sz)x) * 4;
+					if (is_normal)
+					{
+						float nx = ((float)src_ptr[i00] + (float)src_ptr[i10] + (float)src_ptr[i01] + (float)src_ptr[i11]) * 0.25f - 127.5f;
+						float ny = ((float)src_ptr[i00 + 1] + (float)src_ptr[i10 + 1] + (float)src_ptr[i01 + 1] + (float)src_ptr[i11 + 1]) * 0.25f - 127.5f;
+						float nz = ((float)src_ptr[i00 + 2] + (float)src_ptr[i10 + 2] + (float)src_ptr[i01 + 2] + (float)src_ptr[i11 + 2]) * 0.25f - 127.5f;
+						float len = math::sqrt(nx * nx + ny * ny + nz * nz);
+						if (len < 1e-5f)
+						{
+							nx = 0.0f;
+							ny = 0.0f;
+							nz = 1.0f;
+						}
+						else
+						{
+							float inv = 1.0f / len;
+							nx *= inv;
+							ny *= inv;
+							nz *= inv;
+						}
+						dst_buf[oi]     = (char)math::clamp(math::round(nx * 127.5f + 127.5f), 0.0f, 255.0f);
+						dst_buf[oi + 1] = (char)math::clamp(math::round(ny * 127.5f + 127.5f), 0.0f, 255.0f);
+						dst_buf[oi + 2] = (char)math::clamp(math::round(nz * 127.5f + 127.5f), 0.0f, 255.0f);
+						dst_buf[oi + 3] = 255;
+					}
+					else
+					{
+						for (sz c = 0; c < 4; c++)
+						{
+							uint sum = (uint)src_ptr[i00 + c] + (uint)src_ptr[i10 + c] + (uint)src_ptr[i01 + c] + (uint)src_ptr[i11 + c];
+							dst_buf[oi + c] = (char)((sum + 2u) >> 2);
+						}
+					}
+				}
+			}
+			wgpu::TexelCopyTextureInfo mdst = { .texture = tex, .mip_level = level, .aspect = wgpu::TEXTURE_ASPECT_ALL };
+			wgpu::TexelCopyBufferLayout mlayout = { .offset = 0, .bytes_per_row = nw * 4, .rows_per_image = nh };
+			wgpu::Extent3D mext = { .width = nw, .height = nh, .depth_or_array_layers = 1 };
+			wgpu::queueWriteTexture(queue, &mdst, dst_buf.ptr, (usz)nw * (usz)nh * 4, &mlayout, &mext);
+			src_ptr = dst_buf.ptr;
+			cw = nw;
+			ch = nh;
+		}
+	}
+
 	wgpu::TextureView view = wgpu::textureCreateView(tex, null);
 	return { .tex = tex, .view = view };
 }
@@ -489,7 +574,8 @@ fn void Renderer.init(&self, Allocator allocator, uint width, uint height, uint 
 
 	self.pipe_opaque = build_pbr_pipeline(self.device, pbr_pl, pbr_sm, self.surface_format, wgpu::CULL_MODE_BACK, wgpu::OPTIONAL_BOOL_TRUE, false);
 	self.pipe_opaque_2s = build_pbr_pipeline(self.device, pbr_pl, pbr_sm, self.surface_format, wgpu::CULL_MODE_NONE, wgpu::OPTIONAL_BOOL_TRUE, false);
-	self.pipe_trans = build_pbr_pipeline(self.device, pbr_pl, pbr_sm, self.surface_format, wgpu::CULL_MODE_NONE, wgpu::OPTIONAL_BOOL_FALSE, true);
+	self.pipe_trans = build_pbr_pipeline(self.device, pbr_pl, pbr_sm, self.surface_format, wgpu::CULL_MODE_BACK, wgpu::OPTIONAL_BOOL_FALSE, true);
+	self.pipe_trans_2s = build_pbr_pipeline(self.device, pbr_pl, pbr_sm, self.surface_format, wgpu::CULL_MODE_NONE, wgpu::OPTIONAL_BOOL_FALSE, true);
 
 	wgpu::BindGroupLayout[1] line_bgls = { self.scene_bgl };
 	wgpu::PipelineLayoutDescriptor line_pl_desc = { .bind_group_layouts_count = 1, .bind_group_layouts = &line_bgls };
@@ -562,15 +648,27 @@ fn void Renderer.upload_scene(&self, Scene* scene)
 	if (!self.initialized) return;
 	self.clear_scene_gpu();
 
-	foreach (&t : scene.textures)
+	@pool()
 	{
-		if (t.width == 0 || t.height == 0 || t.rgba.len == 0)
+		sz tex_count = scene.textures.len();
+		bool[] is_normal = mem::talloc_array(bool, tex_count > 0 ? tex_count : 1);
+		foreach (&sm : scene.materials)
 		{
-			self.gpu_textures.push({ .tex = (wgpu::Texture)null, .view = self.white_tex.view });
-			continue;
+			if (sm.normal_tex >= 0 && (sz)sm.normal_tex < tex_count)
+			{
+				is_normal[(sz)sm.normal_tex] = true;
+			}
 		}
-		self.gpu_textures.push(create_rgba_texture(self.device, self.queue, t.width, t.height, t.rgba.ptr));
-	}
+		foreach (ti, &t : scene.textures)
+		{
+			if (t.width == 0 || t.height == 0 || t.rgba.len == 0)
+			{
+				self.gpu_textures.push({ .tex = (wgpu::Texture)null, .view = self.white_tex.view });
+				continue;
+			}
+			self.gpu_textures.push(create_rgba_texture(self.device, self.queue, t.width, t.height, t.rgba.ptr, is_normal[ti]));
+		}
+	};
 
 	foreach (&p : scene.prims)
 	{
@@ -1045,7 +1143,8 @@ fn void Renderer.render_frame(&self, Scene* scene, PhysicsState* physics, OrbitC
 			.pbr_params = { sm.metallic, sm.roughness, sm.alpha_cutoff, (float)sm.flags },
 			.ext_params = { sm.clearcoat_factor, sm.clearcoat_roughness, sm.transmission_factor, sm.ior },
 			.sheen_params = { sm.sheen_color[0], sm.sheen_color[1], sm.sheen_color[2], sm.sheen_roughness },
-			.pad0 = { sm.volume_attenuation[0], sm.volume_attenuation[1], sm.volume_attenuation[2], 1.0f },
+			.pad0 = { sm.volume_attenuation[0], sm.volume_attenuation[1], sm.volume_attenuation[2], sm.volume_thickness },
+			.pad1 = { sm.volume_attenuation_dist, sm.dispersion, 0.0f, 0.0f },
 		};
 		wgpu::queueWriteBuffer(self.queue, gd.ub, 0, &ou, (usz)ObjectMatUniforms::size);
 	}
@@ -1097,7 +1196,7 @@ fn void Renderer.render_frame(&self, Scene* scene, PhysicsState* physics, OrbitC
 	{
 		if (!gd.transparent) continue;
 		GpuPrim* gp = &self.gpu_prims[gd.gpu_prim_idx];
-		wgpu::renderPassEncoderSetPipeline(pass, self.pipe_trans);
+		wgpu::renderPassEncoderSetPipeline(pass, gd.double_sided ? self.pipe_trans_2s : self.pipe_trans);
 		wgpu::renderPassEncoderSetBindGroup(pass, 1, gd.bg, 0, null);
 		wgpu::renderPassEncoderSetVertexBuffer(pass, 0, gp.vb, 0, gp.vb_size);
 		wgpu::renderPassEncoderSetIndexBuffer(pass, gp.ib, wgpu::INDEX_FORMAT_UINT32, 0, gp.ib_size);

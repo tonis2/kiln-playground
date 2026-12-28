@@ -94,22 +94,56 @@ fn geometry_smith(n_dot_v: f32, n_dot_l: f32, roughness: f32) -> f32 {
 }
 
 fn fresnel_schlick(cos_theta: f32, f0: vec3<f32>) -> vec3<f32> {
-    return f0 + (vec3<f32>(1.0) - f0) * pow(clamp(1.0 - cos_theta, 0.0, 1.0), 5.0);
+    let om = clamp(1.0 - cos_theta, 0.0, 1.0);
+    let om2 = om * om;
+    return f0 + (vec3<f32>(1.0) - f0) * (om2 * om2 * om);
+}
+
+fn fresnel_schlick_roughness(cos_theta: f32, f0: vec3<f32>, roughness: f32) -> vec3<f32> {
+    let om = clamp(1.0 - cos_theta, 0.0, 1.0);
+    let om2 = om * om;
+    let f90 = max(vec3<f32>(1.0 - roughness), f0);
+    return f0 + (f90 - f0) * (om2 * om2 * om);
+}
+
+fn softbox(dir: vec3<f32>, center: vec3<f32>, half_cos: f32, roughness: f32) -> f32 {
+    let d = dot(dir, center);
+    let edge = mix(0.025, 0.55, roughness * roughness);
+    return smoothstep(half_cos - edge, half_cos + edge, d);
 }
 
 fn eval_studio_env(dir: vec3<f32>, roughness: f32) -> vec3<f32> {
     let up = clamp(dir.y * 0.5 + 0.5, 0.0, 1.0);
-    let ground = vec3<f32>(0.07, 0.075, 0.09);
-    let horizon = vec3<f32>(0.24, 0.27, 0.34);
-    let sky = vec3<f32>(0.50, 0.58, 0.72);
-    let hemi = mix(mix(ground, horizon, smoothstep(0.0, 0.5, up)), sky, smoothstep(0.5, 1.0, up));
+    let ground = vec3<f32>(0.09, 0.09, 0.10);
+    let horizon = vec3<f32>(0.30, 0.31, 0.34);
+    let sky = vec3<f32>(0.54, 0.58, 0.65);
+    var env = mix(mix(ground, horizon, smoothstep(0.0, 0.5, up)), sky, smoothstep(0.5, 1.0, up));
 
     let sharp = max(1.0 - roughness, 0.0);
-    let key_dir = normalize(vec3<f32>(0.55, 0.72, 0.42));
-    let rim_dir = normalize(vec3<f32>(-0.65, 0.35, -0.65));
-    let key_spec = pow(max(dot(dir, key_dir), 0.0), mix(3.0, 48.0, sharp * sharp)) * mix(0.25, 1.35, sharp);
-    let rim_spec = pow(max(dot(dir, rim_dir), 0.0), mix(2.0, 24.0, sharp * sharp)) * mix(0.15, 0.70, sharp);
-    return hemi + vec3<f32>(1.0, 0.96, 0.90) * key_spec + vec3<f32>(0.55, 0.72, 1.0) * rim_spec;
+    let gloss = sharp * sharp;
+
+    let horiz_band = exp(-dir.y * dir.y * mix(4.0, 22.0, gloss));
+    let az_var = 0.55 + 0.45 * sin(dir.x * 3.14159 + 0.6) * cos(dir.z * 2.2);
+    env = env + vec3<f32>(0.34, 0.33, 0.32) * horiz_band * az_var * mix(0.15, 0.85, sharp);
+
+    let key_dir = normalize(vec3<f32>(0.52, 0.56, 0.64));
+    let key_box = softbox(dir, key_dir, 0.86, roughness) * mix(0.28, 2.4, gloss)
+        + pow(max(dot(dir, key_dir), 0.0001), mix(4.0, 96.0, gloss)) * mix(0.18, 2.8, gloss);
+    env = env + vec3<f32>(1.0, 0.96, 0.88) * key_box;
+
+    let fill_dir = normalize(vec3<f32>(-0.66, 0.36, 0.66));
+    env = env + vec3<f32>(0.76, 0.86, 1.0) * softbox(dir, fill_dir, 0.84, roughness) * mix(0.20, 1.65, gloss);
+
+    let top_dir = normalize(vec3<f32>(-0.08, 0.96, 0.25));
+    env = env + vec3<f32>(0.98, 0.97, 0.96) * softbox(dir, top_dir, 0.82, roughness) * mix(0.22, 1.9, gloss);
+
+    let rim_dir = normalize(vec3<f32>(-0.45, 0.48, -0.75));
+    env = env + vec3<f32>(0.82, 0.90, 1.0) * softbox(dir, rim_dir, 0.85, roughness) * mix(0.15, 1.5, gloss);
+
+    let bounce_dir = normalize(vec3<f32>(0.22, -0.18, 0.95));
+    env = env + vec3<f32>(0.95, 0.88, 0.78) * softbox(dir, bounce_dir, 0.78, roughness) * mix(0.12, 0.72, gloss);
+
+    return env;
 }
 
 @vertex
@@ -150,7 +184,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0)
     let emissive = srgb_to_linear(textureSample(emissive_tex, mat_sampler, in.uv).rgb) * obj.emissive_strength.rgb * obj.emissive_strength.w;
 
     var n = normalize(in.world_normal);
-    if (is_double_sided && !is_front) {
+    if (!is_front) {
         n = -n;
     }
     if (has_normal_map) {
@@ -163,7 +197,8 @@ fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0)
             let helper = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(n.y) > 0.99);
             t = normalize(cross(helper, n));
         }
-        let b_sign = select(1.0, in.world_tangent.w, abs(in.world_tangent.w) > 0.5);
+        let b_sign_raw = select(1.0, in.world_tangent.w, abs(in.world_tangent.w) > 0.5);
+        let b_sign = select(-b_sign_raw, b_sign_raw, is_front);
         let b = cross(n, t) * b_sign;
         n = normalize(t * nm.x + b * nm.y + n * nm.z);
     }
@@ -199,7 +234,22 @@ fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0)
     let cc_sample = textureSample(clearcoat_tex, mat_sampler, in.uv);
     let clearcoat = clamp(obj.ext_params.x * cc_sample.r, 0.0, 1.0);
     let cc_rough = clamp(obj.ext_params.y * cc_sample.g, 0.045, 1.0);
-    let transmission = clamp(obj.ext_params.z * textureSample(transmission_tex, mat_sampler, in.uv).r, 0.0, 1.0);
+    let tv_sample = textureSample(transmission_tex, mat_sampler, in.uv);
+    let transmission = clamp(obj.ext_params.z * tv_sample.r, 0.0, 1.0);
+    let vol_color = obj.pad0.rgb;
+    let thickness = obj.pad0.w * tv_sample.g;
+    let atten_dist = obj.pad1.x;
+    let dispersion = obj.pad1.y;
+    var vol_atten = vol_color;
+    if (thickness > 1e-5 && atten_dist > 1e-5) {
+        let optical_depth = min(thickness / atten_dist, 8.0);
+        vol_atten = pow(clamp(vol_color, vec3<f32>(0.002), vec3<f32>(1.0)), vec3<f32>(optical_depth * 0.55));
+    }
+    let gem_factor = clamp((ior - 1.48) / 0.32, 0.0, 1.0);
+    let body_tint = base_lin * mix(vec3<f32>(1.0), vol_atten, 0.72);
+    let refr_g = refract(-v, n, 1.0 / ior);
+    let back_n = normalize(vec3<f32>(-n.x, -n.y * 0.6 + 0.55, -n.z));
+    let bounce_g = reflect(refr_g, back_n);
     let sheen_color = obj.sheen_params.rgb;
     let sheen_rough = clamp(obj.sheen_params.w, 0.05, 1.0);
 
@@ -235,66 +285,95 @@ fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0)
             }
         }
 
-        let n_dot_l = max(dot(n, l), 0.0);
-        if (n_dot_l <= 0.0 || atten <= 0.00001) {
+        if (atten <= 0.00001) {
             continue;
         }
-        let h = normalize(v + l);
-        let n_dot_h = max(dot(n, h), 0.0);
-        let h_dot_v = max(dot(h, v), 0.0);
+        let n_dot_l = max(dot(n, l), 0.0);
         let radiance = light.color_intensity.rgb * light.color_intensity.w * atten;
 
-        let ndf = distribution_ggx(n_dot_h, roughness);
-        let g = geometry_smith(n_dot_v, n_dot_l, roughness);
-        let f = fresnel_schlick(h_dot_v, f0);
-        let spec = (ndf * g * f) / max(4.0 * n_dot_v * n_dot_l, 0.0001);
-        let kd = (vec3<f32>(1.0) - f) * (1.0 - metallic) * (1.0 - transmission);
-        var contrib = (kd * base_lin / PI + spec) * radiance * n_dot_l;
+        if (n_dot_l > 0.0) {
+            let h = normalize(v + l);
+            let n_dot_h = max(dot(n, h), 0.0);
+            let h_dot_v = max(dot(h, v), 0.0);
 
-        if (clearcoat > 0.001) {
-            let cc_f = fresnel_schlick(h_dot_v, vec3<f32>(0.04));
-            let cc_ndf = distribution_ggx(n_dot_h, cc_rough);
-            let cc_g = geometry_smith(n_dot_v, n_dot_l, cc_rough);
-            let cc_spec = (cc_ndf * cc_g * cc_f) / max(4.0 * n_dot_v * n_dot_l, 0.0001);
-            contrib = contrib * (1.0 - clearcoat * cc_f) + cc_spec * clearcoat * radiance * n_dot_l;
-        }
+            let direct_rough = max(roughness, 0.075);
+            let ndf = distribution_ggx(n_dot_h, direct_rough);
+            let g = geometry_smith(n_dot_v, n_dot_l, direct_rough);
+            let f = fresnel_schlick(h_dot_v, f0);
+            let spec = (ndf * g * f) / max(4.0 * n_dot_v * n_dot_l, 0.0001);
+            let kd = (vec3<f32>(1.0) - f) * (1.0 - metallic) * (1.0 - transmission);
+            var contrib = (kd * base_lin / PI + spec) * radiance * n_dot_l;
 
-        if (dot(sheen_color, sheen_color) > 0.0001) {
-            let rim = pow(clamp(1.0 - h_dot_v, 0.0, 1.0), mix(5.0, 2.0, sheen_rough));
-            contrib = contrib + sheen_color * rim * radiance * n_dot_l * 0.35;
+            if (clearcoat > 0.001) {
+                let cc_f = fresnel_schlick(h_dot_v, vec3<f32>(0.04));
+                let cc_ndf = distribution_ggx(n_dot_h, cc_rough);
+                let cc_g = geometry_smith(n_dot_v, n_dot_l, cc_rough);
+                let cc_spec = (cc_ndf * cc_g * cc_f) / max(4.0 * n_dot_v * n_dot_l, 0.0001);
+                contrib = contrib * (1.0 - clearcoat * cc_f) + cc_spec * clearcoat * radiance * n_dot_l;
+            }
+
+            if (dot(sheen_color, sheen_color) > 0.0001) {
+                let rim = pow(clamp(1.0 - h_dot_v, 0.0001, 1.0), mix(5.0, 2.0, sheen_rough));
+                contrib = contrib + sheen_color * rim * radiance * n_dot_l * 0.35;
+            }
+
+            lo = lo + contrib;
         }
 
         if (transmission > 0.001) {
-            let vol_tint = obj.pad0.rgb;
-            let scatter = pow(max(dot(-l, v), 0.0), 3.0) * 0.45 + 0.15 * max(dot(-n, l), 0.0);
-            lo = lo + base_lin * vol_tint * radiance * scatter * transmission;
+            let blv = max(dot(-l, v), 0.0);
+            let back_scatter = blv * blv * blv * 0.45 + 0.15 * max(dot(-n, l), 0.0);
+            let bg_l = dot(bounce_g, l);
+            let pav_glint = select(0.0, pow(max(bg_l, 0.0001), mix(6.0, 28.0, 1.0 - roughness)), bg_l > 0.0);
+            let crown_glow = n_dot_l * 0.28 * gem_factor;
+            lo = lo + body_tint * radiance * (back_scatter + (pav_glint * 1.45 + crown_glow) * gem_factor) * transmission * (1.0 - metallic);
         }
-
-        lo = lo + contrib;
     }
 
     let env_strength = scene.env_params.x;
     let r = reflect(-v, n);
-    let f_env = fresnel_schlick(n_dot_v, f0);
+    let f_env = fresnel_schlick_roughness(n_dot_v, f0, roughness);
     let kd_env = (vec3<f32>(1.0) - f_env) * (1.0 - metallic) * (1.0 - transmission);
     let diff_ibl = eval_studio_env(n, 1.0) * base_lin * kd_env;
-    let spec_ibl = eval_studio_env(r, roughness) * f_env * (1.0 - roughness * 0.45) * mix(1.0, 0.55, transmission);
-    var ambient = (diff_ibl + spec_ibl) * ao * env_strength;
+    let spec_ao = clamp(pow(max(n_dot_v + ao, 0.0001), exp2(-16.0 * roughness - 1.0)) - 1.0 + ao, 0.0, 1.0);
+    let spec_occ = mix(spec_ao, 1.0, transmission * 0.85);
+    let spec_ibl = eval_studio_env(r, roughness) * f_env * (1.0 - roughness * 0.35);
+    var ambient = (diff_ibl * ao + spec_ibl * spec_occ) * env_strength;
 
     if (clearcoat > 0.001) {
-        let cc_f_env = fresnel_schlick(n_dot_v, vec3<f32>(0.04));
-        ambient = ambient * (1.0 - clearcoat * cc_f_env) + eval_studio_env(r, cc_rough) * cc_f_env * clearcoat * env_strength * ao;
+        let cc_f_env = fresnel_schlick_roughness(n_dot_v, vec3<f32>(0.04), cc_rough);
+        ambient = ambient * (1.0 - clearcoat * cc_f_env) + eval_studio_env(r, cc_rough) * cc_f_env * clearcoat * env_strength * spec_ao;
     }
 
     if (transmission > 0.001) {
-        let fres = fresnel_schlick(n_dot_v, vec3<f32>(f0_dielectric_val)).x;
-        let vol_tint = obj.pad0.rgb;
-        let tint_lum = dot(vol_tint, vec3<f32>(0.2126, 0.7152, 0.0722));
-        let refr_env = eval_studio_env(refract(-v, n, 1.0 / ior), roughness * 0.35);
-        let deep_tint = mix(base_lin * vol_tint, vol_tint * vol_tint, 0.55 * (1.0 - tint_lum));
-        let trans_col = refr_env * deep_tint * mix(0.85, 1.25, 1.0 - tint_lum);
-        lo = lo + trans_col * transmission * env_strength;
-        let vol_alpha = clamp(fres * 0.85 + (1.0 - tint_lum) * 0.78 + 0.16, 0.18, 0.96);
+        let fres = fresnel_schlick_roughness(n_dot_v, vec3<f32>(f0_dielectric_val), roughness).x;
+        let tint_lum = dot(vol_atten, vec3<f32>(0.2126, 0.7152, 0.0722));
+        let refr_rough = roughness * 0.5;
+        var env_refr = eval_studio_env(refr_g, refr_rough);
+        var env_bounce = eval_studio_env(bounce_g, refr_rough);
+        if (dispersion > 0.001) {
+            let delta = min(dispersion * (ior - 1.0) * 0.12, 0.25);
+            let ior_r = max(1.01, ior - delta);
+            let ior_b = ior + delta;
+            let refr_r = refract(-v, n, 1.0 / ior_r);
+            let refr_b = refract(-v, n, 1.0 / ior_b);
+            let bounce_r = reflect(refr_r, back_n);
+            let bounce_b = reflect(refr_b, back_n);
+            env_refr = vec3<f32>(
+                eval_studio_env(refr_r, refr_rough).x,
+                env_refr.y,
+                eval_studio_env(refr_b, refr_rough).z,
+            );
+            env_bounce = vec3<f32>(
+                eval_studio_env(bounce_r, refr_rough).x,
+                env_bounce.y,
+                eval_studio_env(bounce_b, refr_rough).z,
+            );
+        }
+        let internal_env = mix(env_refr, env_refr * 0.45 + env_bounce * 1.15, gem_factor);
+        let trans_col = internal_env * body_tint * (1.0 - fres) * (1.0 - metallic);
+        lo = lo + trans_col * transmission * max(env_strength, 0.35);
+        let vol_alpha = clamp(fres * 0.85 + (1.0 - tint_lum) * 0.75 + 0.14, 0.18, 0.96);
         alpha = mix(alpha, vol_alpha, transmission);
     }
 
