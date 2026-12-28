@@ -1,45 +1,49 @@
 // Showcase presets for Kiln Playground (native Y-up, meters).
-// Default landing preset: treasure_chest.
+// Default landing preset: treasure_chest (built with Kiln trim sheets).
 
 export const PRESETS = [
 	{
 		id: 'treasure_chest',
-		name: 'Treasure Chest (Hero PBR + Ruby)',
-		source: `# Fantasy Treasure Chest — oak planks, wrought-iron straps, gold lock & ruby
+		name: 'Treasure Chest (Trim Sheet + Ruby)',
+		requiresSamples: true,
+		source: `# Fantasy Treasure Chest — trim-sheet oak planks, riveted iron bands, gold lock & ruby
+# Shared KTX2 trim sheets (512x512, loaded automatically into window.kilnVfs):
+#   samples/wood_trim.ktx2 (oak_plank, chestnut_plank, dark_beam, pale_pine)
+#   samples/iron_trim.ktx2 (iron_hoop, wrought_iron, rusted_iron, aged_brass)
 import "std/hardware.kiln"
 import "std/masks.kiln"
 import "std/materials.kiln"
+
+wood_trim = trim_sheet(
+  load_mat("samples/wood_trim.ktx2", mode="uv", normal_strength=1.0, tileable=true),
+  size=(512, 512), meters=1.6, pad_px=2,
+  regions={
+    oak_plank:      strip(v=(0.00, 0.25), meters=1.6),
+    chestnut_plank: strip(v=(0.25, 0.50), meters=1.6),
+    dark_beam:      strip(v=(0.50, 0.75), meters=1.8),
+    pale_pine:      strip(v=(0.75, 1.00), meters=1.6),
+  }
+)
+
+iron_trim = trim_sheet(
+  load_mat("samples/iron_trim.ktx2", mode="uv", normal_strength=1.0, tileable=true),
+  size=(512, 512), meters=1.2, pad_px=2,
+  regions={
+    iron_hoop:    strip(v=(0.00, 0.25), meters=1.2),
+    wrought_iron: strip(v=(0.25, 0.50), meters=1.2),
+    rusted_iron:  strip(v=(0.50, 0.75), meters=1.2),
+    aged_brass:   strip(v=(0.75, 1.00), meters=1.2),
+  }
+)
 
 W = 0.90          # chest width (X)
 D = 0.56          # chest depth (Z)
 H = 0.44          # body height (Y)
 R = D * 0.5       # barrel-lid radius
-T = 0.012         # iron strap thickness
+T = 0.014         # iron strap thickness
+PLANK_T = 0.026
 band_x = [-0.30, 0.30]
 LID_SEGS = 24
-
-material chest_oak {
-  p  = planks(scale=8, ratio=9, stagger=0.4, gap=0.012, bevel=0.03, vary=0.25, grain=0)
-  wg = wood_grain(ring_scale=14, pore_scale=110, warp=0.5, splits=0.3)
-    | cell_uv(p, rot=90, jitter_rot=2.0, jitter_offset=1, jitter_scale=0.15)
-  h  = clamp(p.height * 0.75 + wg.height * 0.25 * p.mask, 0, 1)
-  col = wg.tone
-    | gradient([(0.0, "#2e1d11"), (0.5, "#5e3f24"), (1.0, "#8d6740")])
-    | hsl(light=(p.cell_id - 0.5) * 0.10)
-  pbr(color=col, rough=0.62 + wg.pores * 0.22, metal=0.0,
-      height=h * 0.10, detail=-wg.pores * 0.03,
-      ao=height_ao(h, radius=4, strength=1.1),
-      tileable=true, uv_scale=(1.4, 1.4))
-}
-
-material wrought_iron {
-  pits = micro_pitting(scale=70, density=0.4)
-  burnish = smoothstep(0.35, 0.8, clamp(curvature, 0, 1)) * smoothstep(0.45, 0.75, ridged(18, 3))
-  pbr(color="#262524", rough=0.62 + 0.18 * fbm(22, 3), metal=0.75,
-      detail=-pits * 0.02 + hammered(scale=20, depth=0.6) * 0.012)
-    | layer(color=metal_f0("iron"), rough=0.32, metal=1.0, mask=burnish * 0.45)
-    | smart_rust(amount=0.26, drips_amt=0.3)
-}
 
 material old_gold {
   sc = scratches(scale=30, layers=4, length=0.5, width=0.03)
@@ -51,66 +55,130 @@ material old_gold {
 material ruby = pbr(color="#e64058", rough=0.04, metal=0.0)
   | transmission(factor=0.88, ior=1.77, thickness=0.04, attenuation_color="#9a041a", attenuation_dist=0.022, dispersion=0.28)
 
-body = box(W, H, D, anchor=bottom)
-  | bevel(vertical, 0.014, segs=2)
-  | mat(chest_oak)
+# 1. Planked oak chest body (recessed dark core + real beveled planks + skids + corner posts)
+_body_core = box(W - 0.04, H - 0.03, D - 0.04, anchor=bottom)
+  | move(y=0.015)
+  | trim(wood_trim, "dark_beam", proj="face", fit="meter", apply_mat=true)
+
+_body_skids = merge([
+  box(0.065, 0.028, D + 0.01) | bevel(all, 0.005, segs=1) | move(sx * (W * 0.5 - 0.075), 0.014, 0)
+  for sx in [-1, 1]
+]) | trim(wood_trim, "dark_beam", proj="face", fit="meter", apply_mat=true)
+
+_body_posts = merge([
+  box(0.056, H, 0.056, anchor=bottom)
+    | bevel(all, 0.007, segs=1)
+    | move(sx * (W * 0.5 - 0.024), 0, sz * (R - 0.024))
+  for sx in [-1, 1]
+  for sz in [-1, 1]
+]) | trim(wood_trim, "dark_beam", proj="face", fit="meter", apply_mat=true)
+
+_n_fb = 4
+_ph = (H - 0.022) / _n_fb
+_fb_planks = merge([
+  box(W - 0.046, _ph * 0.94, PLANK_T)
+    | bevel(all, 0.004, segs=1)
+    | move(0, 0.022 + (i + 0.5) * _ph, sz * (R - 0.012))
+  for sz in [-1, 1]
+  for i in range(_n_fb)
+])
+  | trim(wood_trim, "oak_plank", proj="face", fit="meter", apply_mat=true)
+  | uv_jitter(offset=(1.0, 0.0), seed=11)
+  | vcolor_jitter(val=0.14, hue=0.025, sat=0.08, seed=17, by="island")
+
+_lr_planks = merge([
+  box(PLANK_T, _ph * 0.94, D - 0.056)
+    | bevel(all, 0.004, segs=1)
+    | move(sx * (W * 0.5 - 0.012), 0.022 + (i + 0.5) * _ph, 0)
+  for sx in [-1, 1]
+  for i in range(_n_fb)
+])
+  | trim(wood_trim, "oak_plank", proj="face", fit="meter", apply_mat=true)
+  | uv_jitter(offset=(1.0, 0.0), seed=23)
+  | vcolor_jitter(val=0.14, hue=0.025, sat=0.08, seed=29, by="island")
+
+body = merge([_body_core, _body_skids, _body_posts, _fb_planks, _lr_planks])
+  | vcolor_ao(strength=0.40, radius=0.18, blur=1)
   | collider("box")
 
-lid = cyl(R, W, segs=LID_SEGS, axis=x)
+# 2. Coopered barrel lid built from 9 beveled oak staves + recessed core + planked end-caps
+_lid_core = cyl(R - 0.016, W - 0.036, segs=LID_SEGS, axis=x)
   | bisect(normal=(0, -1, 0), offset=0, cap=true)
   | move(y=H)
-  | mat(chest_oak)
+  | trim(wood_trim, "dark_beam", proj="face", fit="meter", apply_mat=true)
 
-_body_straps = [
-  box(0.07, H, T, anchor=bottom) | bevel(all, 0.003) | move(x, 0, R + T * 0.5) | sym(z)
-  for x in band_x
-]
-_lid_straps = [
-  cyl(R + T, 0.07, segs=LID_SEGS, axis=x)
-    | cut(cyl(R, 0.10, segs=LID_SEGS, axis=x))
+_n_staves = 9
+_arc_step = 180.0 / _n_staves
+_stave_w = (R * 3.14159 / _n_staves) * 0.96
+_lid_staves = merge([
+  box(W - 0.026, 0.028, _stave_w)
+    | bevel(all, 0.004, segs=1)
+    | move(0, R - 0.008, 0)
+    | rx(-80.0 + i * _arc_step)
+    | move(y=H)
+  for i in range(_n_staves)
+])
+  | trim(wood_trim, "oak_plank", proj="face", fit="meter", apply_mat=true)
+  | uv_jitter(offset=(1.0, 0.0), seed=41)
+  | vcolor_jitter(val=0.15, hue=0.025, sat=0.08, seed=47, by="island")
+
+_lid_caps = merge([
+  cyl(R - 0.004, 0.024, segs=LID_SEGS, axis=x)
     | bisect(normal=(0, -1, 0), offset=0, cap=true)
+    | move(x=sx * (W * 0.5 - 0.014), y=H)
+  for sx in [-1, 1]
+])
+  | trim(wood_trim, "chestnut_plank", proj="planar", axis=x, fit="meter", apply_mat=true)
+  | vcolor_jitter(val=0.10, hue=0.02, seed=53, by="island")
+
+lid = merge([_lid_core, _lid_staves, _lid_caps])
+  | vcolor_ao(strength=0.38, radius=0.16, blur=1)
+
+# 3. Forged iron straps (riveted iron_hoop strip with fit="square" for circular rivets)
+_body_straps = merge([
+  box(0.068, H, T, anchor=bottom) | bevel(all, 0.003, segs=1) | move(x, 0, R + T * 0.42) | sym(z)
+  for x in band_x
+]) | trim(iron_trim, "iron_hoop", proj="face", fit="square", apply_mat=true)
+
+_lid_straps = merge([
+  cyl(R + T + 0.004, 0.068, segs=LID_SEGS, axis=x)
+    | cut(cyl(R - 0.002, 0.092, segs=LID_SEGS, axis=x))
+    | bisect(normal=(0, -1, 0), offset=0, cap=true)
+    | flat()
     | move(x=x, y=H)
   for x in band_x
-]
-_g = 0.075
+])
+  | trim(iron_trim, "iron_hoop", proj="cylindrical", axis=x, fit="square", apply_mat=true)
+  | trim(iron_trim, "wrought_iron", faces=left + right + bottom, proj="box", fit="meter", apply_mat=true)
+
+_g = 0.072
 _corner_guards = box(_g, H, _g, anchor=bottom)
   | move(x=W * 0.5 - _g * 0.5 + T, z=R - _g * 0.5 + T)
-  | cut(box(W, H + 0.1, D, anchor=bottom))
+  | cut(box(W - 0.012, H + 0.1, D - 0.012, anchor=bottom))
   | sym(x)
   | sym(z)
-_rivets = [
-  rivet(r=0.011, h=0.007, segs=6, rings=2) | rx(90) | move(x, 0.05 + row * 0.12, R + T) | sym(z)
-  for x in band_x
-  for row in range(4)
-]
-_guard_rivets = [
-  rivet(r=0.010, h=0.006, segs=6, rings=2) | rx(90) | move(W * 0.5 - _g * 0.5 + T * 1.5, y, R + T)
-  for y in [0.07, 0.37]
-] | merge() | sym(x) | sym(z)
+  | trim(iron_trim, "wrought_iron", proj="face", fit="meter", apply_mat=true)
+
 _handles = handle_bar(span=0.22, stand_h=0.055, bar_r=0.013, segs=8, bend_segs=4)
   | rz(-90)
   | rx(90)
   | move(W * 0.5, H * 0.62, 0)
   | sym(x)
+  | smooth(70)
+  | trim(iron_trim, "wrought_iron", proj="box", fit="meter", apply_mat=true)
 
-ironwork = with smooth(70) | mat(wrought_iron) {
-  _body_straps | merge()
-  _lid_straps | merge()
-  _corner_guards
-  _rivets | merge()
-  _guard_rivets
-  _handles
-}
+ironwork = merge([_body_straps, _lid_straps, _corner_guards, _handles])
 
+# 4. Gold lock plate, coin stack & dispersive crimson ruby
 _keyhole = cyl(0.012, 0.1, segs=16, axis=z)
   | add(box(0.010, 0.026, 0.1) | move(y=-0.014))
-_lock_plate = box(0.15, 0.17, 0.022)
+_lock_plate = box(0.15, 0.17, 0.024)
   | bevel(all, 0.006, segs=2)
   | cut(_keyhole, at=(0, -0.025, 0))
-  | move(0, H - 0.02, R + 0.011)
+  | move(0, H - 0.02, R + 0.014)
 _gem_setting = cyl(0.032, 0.012, segs=16, axis=z)
   | bevel(sharp, 0.003)
-  | move(0, H + 0.035, R + 0.028)
+  | move(0, H + 0.035, R + 0.031)
 _coins = [
   cyl(0.028, 0.007, segs=12, anchor=bottom)
     | ry(i * 37)
@@ -126,7 +194,7 @@ gold_trim = merge([_lock_plate + _gem_setting, _coins, _gold_loose]) | mat(old_g
 gem = icosphere(0.026, subdiv=1)
   | scale(1, 1, 0.62)
   | flat()
-  | move(0, H + 0.035, R + 0.048)
+  | move(0, H + 0.035, R + 0.051)
   | mat(ruby)
 
 sun  = dir_light(color="#fff4e0", intensity=3.2, dir=(-0.5, -0.9, -0.6))
@@ -134,11 +202,261 @@ fill = point_light(color="#a6c8ff", intensity=6.5, range=6.5, pos=(-1.2, 1.1, 1.
 `,
 	},
 	{
+		id: 'trim_sheet_props',
+		name: 'Trim Sheet: Crates & Coopered Barrel',
+		requiresSamples: true,
+		source: `# Plaza-style Trim Sheet Props — slatted crates & coopered barrel sharing ONLY 2 KTX2 sheets!
+# Try toggling "Single Atlas" in the toolbar to pack both trim sheets into 1 texture.
+import "std/materials.kiln"
+
+wood_trim = trim_sheet(
+  load_mat("samples/wood_trim.ktx2", mode="uv", normal_strength=1.0, tileable=true),
+  size=(512, 512), meters=1.6, pad_px=2,
+  regions={
+    oak_plank:      strip(v=(0.00, 0.25), meters=1.6),
+    chestnut_plank: strip(v=(0.25, 0.50), meters=1.6),
+    dark_beam:      strip(v=(0.50, 0.75), meters=1.8),
+    pale_pine:      strip(v=(0.75, 1.00), meters=1.6),
+  }
+)
+
+iron_trim = trim_sheet(
+  load_mat("samples/iron_trim.ktx2", mode="uv", normal_strength=1.0, tileable=true),
+  size=(512, 512), meters=1.2, pad_px=2,
+  regions={
+    iron_hoop:    strip(v=(0.00, 0.25), meters=1.2),
+    wrought_iron: strip(v=(0.25, 0.50), meters=1.2),
+    rusted_iron:  strip(v=(0.50, 0.75), meters=1.2),
+    aged_brass:   strip(v=(0.75, 1.00), meters=1.2),
+  }
+)
+
+material soil_flat  = pbr(color="#3d2f22", rough=0.95, metal=0.0)
+material apple_red  = pbr(color="#b83428", rough=0.38, metal=0.0)
+material apple_grn  = pbr(color="#5d8c32", rough=0.42, metal=0.0)
+material citrus_gld = pbr(color="#d49328", rough=0.40, metal=0.0)
+
+def wooden_crate(w=0.88, h=0.66, d=0.68, open=false, style=0) {
+  board_reg = (style == 1) ? "chestnut_plank" : "oak_plank"
+  frame_reg = "dark_beam"
+  iron_reg = (style == 1) ? "rusted_iron" : "iron_hoop"
+
+  core = (open
+    ? merge([
+        box(w - 0.142, 0.05, d - 0.142) | move(0, 0.08, 0),
+        box(w - 0.08, h - 0.14, 0.03) | move(0, h * 0.50, -(d * 0.5 - 0.055)),
+        box(w - 0.08, h - 0.14, 0.03) | move(0, h * 0.50,  (d * 0.5 - 0.055)),
+        box(0.03, h - 0.14, d - 0.142) | move(-(w * 0.5 - 0.055), h * 0.50, 0),
+        box(0.03, h - 0.14, d - 0.142) | move( (w * 0.5 - 0.055), h * 0.50, 0)
+      ])
+    : (box(w - 0.06, h - 0.04, d - 0.06) | move(0, h * 0.5, 0)))
+    | trim(wood_trim, frame_reg, proj="face", fit="meter", apply_mat=true)
+
+  posts = merge([
+    box(0.082, h - 0.012, 0.082) | bevel(all, 0.011, segs=1) | move(sx * (w * 0.5 - 0.042), (h + 0.012) * 0.5, sz * (d * 0.5 - 0.042))
+    for sx in [-1, 1]
+    for sz in [-1, 1]
+  ])
+    | trim(wood_trim, board_reg, proj="face", fit="meter", apply_mat=true)
+    | uv_jitter(offset=(1.0, 0.0), seed=style * 13 + 3)
+
+  skids = merge([
+    box(0.075, 0.036, d + 0.01) | bevel(all, 0.006, segs=1) | move(sx * (w * 0.5 - 0.05), 0.018, 0)
+    for sx in [-1, 1]
+  ])
+    | trim(wood_trim, frame_reg, proj="face", fit="meter", apply_mat=true)
+
+  n_slats = (style == 1) ? 4 : 3
+  slat_h = (h * 0.80) / n_slats
+  slat_t = 0.034
+  slats_fb = merge([
+    box(w + slat_t, slat_h * 0.88, slat_t)
+      | bevel(all, 0.006, segs=1)
+      | move(0, 0.07 + (i + 0.5) * ((h - 0.10) / n_slats), sz * (d * 0.5))
+    for sz in [-1, 1]
+    for i in range(n_slats)
+  ])
+    | trim(wood_trim, board_reg, proj="face", fit="meter", apply_mat=true)
+    | uv_jitter(offset=(1.0, 0.0), seed=style * 19 + 7)
+    | vcolor_jitter(val=0.14, hue=0.025, sat=0.08, seed=style * 23 + round(w * 100), by="island")
+
+  slats_lr = merge([
+    box(slat_t, slat_h * 0.88, d - slat_t - 0.002)
+      | bevel(all, 0.006, segs=1)
+      | move(sx * (w * 0.5), 0.07 + (i + 0.5) * ((h - 0.10) / n_slats), 0)
+    for sx in [-1, 1]
+    for i in range(n_slats)
+  ])
+    | trim(wood_trim, board_reg, proj="face", fit="meter", apply_mat=true)
+    | uv_jitter(offset=(1.0, 0.0), seed=style * 29 + 11)
+    | vcolor_jitter(val=0.14, hue=0.025, sat=0.08, seed=style * 31 + round(d * 100), by="island")
+
+  braces_fb = merge([
+    beam_between(
+      (-w * 0.42, 0.088, sz * (d * 0.5 + 0.020)),
+      ( w * 0.42, h - 0.072, sz * (d * 0.5 + 0.020)),
+      0.018, 0.062
+    )
+    for sz in [-1, 1]
+  ]) | trim(wood_trim, frame_reg, proj="face", fit="meter", apply_mat=true)
+
+  braces_lr = if style == 1 {
+    merge([
+      beam_between(
+        (sx * (w * 0.5 + 0.020), 0.088, -d * 0.39),
+        (sx * (w * 0.5 + 0.020), h - 0.072,  d * 0.39),
+        0.018, 0.062
+      )
+      for sx in [-1, 1]
+    ]) | trim(wood_trim, frame_reg, proj="face", fit="meter", apply_mat=true)
+  } else {
+    empty()
+  }
+
+  lid_or_fill = open
+    ? merge([
+        box(w - 0.12, 0.05, d - 0.12) | move(0, h - 0.22, 0) | mat(soil_flat),
+        box(w * 0.28, w * 0.22, w * 0.26) | bevel(all, 0.065, segs=1) | rot(10, 18, 8) | move(-w * 0.20, h - 0.11, -d * 0.10) | mat(apple_grn),
+        box(w * 0.25, w * 0.20, w * 0.24) | bevel(all, 0.060, segs=1) | rot(-8, 42, -6) | move( w * 0.18, h - 0.10,  d * 0.10) | mat(apple_red),
+        box(w * 0.24, w * 0.19, w * 0.22) | bevel(all, 0.058, segs=1) | rot(6, 70, 10) | move( w * 0.04, h - 0.08, -d * 0.14) | mat(citrus_gld),
+        box(w * 0.22, w * 0.18, w * 0.22) | bevel(all, 0.055, segs=1) | rot(-12, 24, 6) | move(-w * 0.14, h - 0.09,  d * 0.16) | mat(apple_grn),
+      ])
+    : (merge([
+        box(w + 0.02, 0.036, d * 0.31)
+          | bevel(all, 0.006, segs=1)
+          | move(0, h + 0.012, -d * 0.33 + i * (d * 0.33))
+        for i in range(3)
+      ] + [
+        box(0.062, 0.028, d - 0.06) | bevel(all, 0.005, segs=1) | move(sx * (w * 0.34), h + 0.034, 0)
+        for sx in [-1, 1]
+      ])
+        | trim(wood_trim, board_reg, proj="face", fit="meter", apply_mat=true)
+        | uv_jitter(offset=(1.0, 0.0), seed=style * 37 + 5)
+        | vcolor_jitter(val=0.14, hue=0.025, sat=0.08, seed=style * 41, by="island"))
+
+  iron_t = 0.032
+  iron_off = 0.018
+  iron_hw = merge([
+    box(w + (iron_off + iron_t * 0.5) * 2.0, 0.048, iron_t)
+      | move(0, hy, sz * (d * 0.5 + iron_off))
+    for sz in [-1, 1]
+    for hy in [0.068, h - 0.052]
+  ] + [
+    box(iron_t, 0.048, d + (iron_off - iron_t * 0.5) * 2.0 - 0.002)
+      | move(sx * (w * 0.5 + iron_off), hy, 0)
+    for sx in [-1, 1]
+    for hy in [0.068, h - 0.052]
+  ]) | trim(iron_trim, iron_reg, proj="face", fit="square", apply_mat=true)
+
+  wood_main = merge([core, posts, skids, slats_fb, slats_lr, braces_fb, braces_lr])
+    | vcolor_ao(strength=0.45, radius=0.22, blur=1)
+  merge([wood_main, lid_or_fill, iron_hw]) | ground()
+}
+
+def wooden_barrel(r=0.31, h=0.84, wood="chestnut_plank", rusted=false) {
+  n_staves = 12
+  half_a = 180.0 / n_staves
+  r0 = r * 0.80
+  bulge_amt = 0.25
+  st_t = max(0.036, r * 0.14)
+  z_out = r0 * cos(rad(half_a))
+  z_in = z_out - st_t
+  hw_out = r0 * sin(rad(half_a)) + 0.0025
+  hw_in = max(0.01, (r0 - st_t) * tan(rad(half_a)))
+
+  stave_sec = [(-hw_in, z_in), (hw_in, z_in), (hw_out, z_out), (-hw_out, z_out)]
+  stave_base = loft(
+    [(0.0, stave_sec), (h * 0.30, stave_sec), (h * 0.70, stave_sec), (h, stave_sec)],
+    closed_caps=true, axis=y, align=false
+  )
+    | flat()
+    | trim(wood_trim, wood, proj="planar", axis=z, rot=90, fit="meter", apply_mat=true)
+    | trim(wood_trim, wood, faces=top + bottom, proj="planar", axis=y, fit="meter", apply_mat=true)
+
+  staves = merge([
+    stave_base
+      | uv_transform(offset=(i * 0.29 + h * 0.37, 0.0))
+      | vcolor_jitter(val=0.14, hue=0.03, sat=0.10, seed=i * 17 + round(r * 100), by="part")
+      | rot(0, i * (360.0 / n_staves), 0)
+    for i in range(n_staves)
+  ])
+    | deform("bulge", axis=y, amount=bulge_amt, subdivs=0)
+    | vcolor_ao(strength=0.30, radius=r * 0.50, blur=1)
+
+  lid = cyl(r0 * 0.96, 0.042, segs=n_staves)
+    | flat()
+    | rot(0, half_a, 0)
+    | move(0, h - 0.065, 0)
+    | trim(wood_trim, wood, proj="planar", axis=y, fit="meter", apply_mat=true)
+
+  hoop_reg = rusted ? "rusted_iron" : "iron_hoop"
+  hoop_h = max(0.068, h * 0.092)
+  hoops = merge([
+    (
+      cone(
+        r0 * (1.0 + bulge_amt * sin(rad(max(0.02, ht - hoop_h * 0.5 / h) * 180.0))) + 0.013,
+        r0 * (1.0 + bulge_amt * sin(rad(min(0.98, ht + hoop_h * 0.5 / h) * 180.0))) + 0.013,
+        hoop_h, segs=n_staves
+      )
+        | cut(cone(
+            r0 * (1.0 + bulge_amt * sin(rad(max(0.02, ht - hoop_h * 0.5 / h) * 180.0))) - 0.022,
+            r0 * (1.0 + bulge_amt * sin(rad(min(0.98, ht + hoop_h * 0.5 / h) * 180.0))) - 0.022,
+            hoop_h + 0.06, segs=n_staves
+          ))
+        | flat()
+        | trim(iron_trim, hoop_reg, proj="cylindrical", fit="square", apply_mat=true)
+        | trim(iron_trim, "wrought_iron", faces=top + bottom, proj="box", fit="meter", apply_mat=true)
+        | rot(0, half_a, 0)
+        | move(0, h * ht, 0)
+    )
+    for ht in [0.22, 0.78]
+  ])
+
+  merge([staves, lid, hoops]) | ground()
+}
+
+crate_big = wooden_crate(w=0.88, h=0.66, d=0.68, open=false, style=0)
+  | ry(18) | move(-0.48, 0, 0.08) | collider("box")
+crate_top = wooden_crate(w=0.54, h=0.42, d=0.44, open=false, style=1)
+  | ry(-12) | move(-0.48, 0.66, 0.08) | collider("box")
+crate_open = wooden_crate(w=0.72, h=0.54, d=0.56, open=true, style=1)
+  | ry(-24) | move(0.48, 0, 0.36) | collider("box")
+barrel_1 = wooden_barrel(r=0.30, h=0.82, wood="chestnut_plank", rusted=false)
+  | move(0.58, 0, -0.44) | collider("convex")
+
+sun  = dir_light(color="#fff4e0", intensity=3.2, dir=(-0.5, -0.85, -0.55))
+fill = point_light(color="#9ec2ff", intensity=7.5, range=7.0, pos=(-1.6, 1.4, 1.5))
+`,
+	},
+	{
 		id: 'physics_contraption',
 		name: 'Physics: Ramp, Dominoes & Crates',
+		requiresSamples: true,
 		source: `# Interactive Physics Contraption (press "Physics: Play" or "Drop Test"!)
-# Static stone ramp & floor stay anchored; the brass ball triggers the domino chain.
+# Static stone ramp & floor stay anchored; the brass ball triggers the dominoes & trim-sheet crates.
 import "std/materials.kiln"
+
+wood_trim = trim_sheet(
+  load_mat("samples/wood_trim.ktx2", mode="uv", normal_strength=1.0, tileable=true),
+  size=(512, 512), meters=1.6, pad_px=2,
+  regions={
+    oak_plank:      strip(v=(0.00, 0.25), meters=1.6),
+    chestnut_plank: strip(v=(0.25, 0.50), meters=1.6),
+    dark_beam:      strip(v=(0.50, 0.75), meters=1.8),
+    pale_pine:      strip(v=(0.75, 1.00), meters=1.6),
+  }
+)
+
+iron_trim = trim_sheet(
+  load_mat("samples/iron_trim.ktx2", mode="uv", normal_strength=1.0, tileable=true),
+  size=(512, 512), meters=1.2, pad_px=2,
+  regions={
+    iron_hoop:    strip(v=(0.00, 0.25), meters=1.2),
+    wrought_iron: strip(v=(0.25, 0.50), meters=1.2),
+    rusted_iron:  strip(v=(0.50, 0.75), meters=1.2),
+    aged_brass:   strip(v=(0.75, 1.00), meters=1.2),
+  }
+)
 
 material arena_stone {
   b = uneven_bricks(scale=2.2, ratio=2.0, gap=0.05, bevel=0.07, vary=0.25, seed=4)
@@ -150,18 +468,6 @@ material arena_stone {
       tileable=true, uv_scale=(2.0, 1.0))
 }
 
-material crate_oak {
-  p  = planks(scale=5.0, ratio=4.0, stagger=0.35, gap=0.02, bevel=0.05, vary=0.22, grain=0, seed=7)
-  wg = wood_grain(ring_scale=10, pore_scale=72, warp=0.4, splits=0.12, seed=12)
-    | cell_uv(p, rot=90, jitter_rot=2.0, jitter_offset=1, jitter_scale=0.12)
-  h  = clamp(p.height * 0.78 + wg.height * 0.22 * p.mask, 0, 1)
-  col = wg.tone
-    | gradient([(0.0, "#3b2514"), (0.5, "#744d2a"), (1.0, "#a67546")])
-    | hsl(light=(p.cell_id - 0.5) * 0.10)
-  pbr(color=col, rough=clamp(0.56 + wg.pores * 0.22, 0.48, 0.88), metal=0.0,
-      height=h * 0.08, tileable=true, uv_scale=(1.2, 1.2))
-}
-
 material brass_ball {
   g = grunge(8.0, seed=11)
   col = g | gradient([(0.0, "#c5a660"), (0.55, "#e0c580"), (1.0, "#f5e0a2")])
@@ -169,16 +475,75 @@ material brass_ball {
       tileable=true, uv_scale=(1.5, 1.5))
 }
 
-material domino_wood {
-  g = fbm(12.0, 3, seed=21)
-  col = g | gradient([(0.0, "#9b7245"), (0.6, "#c79e6b"), (1.0, "#dfbc8e")])
-  pbr(color=col, rough=0.44 + g * 0.14, metal=0.0, tileable=true)
-}
-
 material teal_glaze = pbr(color="#1f6c74", rough=0.16, metal=0.04)
   | clearcoat(factor=0.92, rough=0.06)
 material ember_orb = pbr(color="#ffcf80", rough=0.12, metal=0.0)
   | emissive("#ff9b42", strength=5.0)
+
+def mini_crate(w=0.48, h=0.48, d=0.48, style=0) {
+  board_reg = (style == 1) ? "chestnut_plank" : "oak_plank"
+  iron_reg = (style == 1) ? "rusted_iron" : "iron_hoop"
+  core = box(w - 0.045, h - 0.036, d - 0.045)
+    | move(0, h * 0.5, 0)
+    | trim(wood_trim, "dark_beam", proj="face", fit="meter", apply_mat=true)
+  posts = merge([
+    box(0.052, h, 0.052, anchor=bottom) | bevel(all, 0.007, segs=1) | move(sx * (w * 0.5 - 0.026), 0, sz * (d * 0.5 - 0.026))
+    for sx in [-1, 1]
+    for sz in [-1, 1]
+  ]) | trim(wood_trim, board_reg, proj="face", fit="meter", apply_mat=true)
+  n_slats = 3
+  slat_h = (h * 0.80) / n_slats
+  slat_t = 0.024
+  slats_fb = merge([
+    box(w + slat_t, slat_h * 0.88, slat_t)
+      | bevel(all, 0.004, segs=1)
+      | move(0, 0.04 + (i + 0.5) * ((h - 0.08) / n_slats), sz * (d * 0.5 - 0.008))
+    for sz in [-1, 1]
+    for i in range(n_slats)
+  ])
+    | trim(wood_trim, board_reg, proj="face", fit="meter", apply_mat=true)
+    | uv_jitter(offset=(1.0, 0.0), seed=style * 19 + 5)
+    | vcolor_jitter(val=0.14, hue=0.025, sat=0.08, seed=style * 13 + 7, by="island")
+  slats_lr = merge([
+    box(slat_t, slat_h * 0.88, d - slat_t - 0.002)
+      | bevel(all, 0.004, segs=1)
+      | move(sx * (w * 0.5 - 0.008), 0.04 + (i + 0.5) * ((h - 0.08) / n_slats), 0)
+    for sx in [-1, 1]
+    for i in range(n_slats)
+  ])
+    | trim(wood_trim, board_reg, proj="face", fit="meter", apply_mat=true)
+    | uv_jitter(offset=(1.0, 0.0), seed=style * 23 + 9)
+    | vcolor_jitter(val=0.14, hue=0.025, sat=0.08, seed=style * 17 + 11, by="island")
+  lid = merge([
+    box(w + 0.01, 0.024, d * 0.30) | bevel(all, 0.004, segs=1) | move(0, h - 0.012, -d * 0.32 + i * (d * 0.32))
+    for i in range(3)
+  ])
+    | trim(wood_trim, board_reg, proj="face", fit="meter", apply_mat=true)
+    | uv_jitter(offset=(1.0, 0.0), seed=style * 31 + 3)
+    | vcolor_jitter(val=0.12, hue=0.02, seed=style * 37, by="island")
+  iron_t = 0.022
+  iron_off = 0.010
+  straps = merge([
+    box(w + (iron_off + iron_t * 0.5) * 2.0, 0.034, iron_t) | move(0, hy, sz * (d * 0.5 + iron_off))
+    for sz in [-1, 1]
+    for hy in [0.056, h - 0.056]
+  ] + [
+    box(iron_t, 0.034, d + (iron_off - iron_t * 0.5) * 2.0 - 0.002) | move(sx * (w * 0.5 + iron_off), hy, 0)
+    for sx in [-1, 1]
+    for hy in [0.056, h - 0.056]
+  ]) | trim(iron_trim, iron_reg, proj="face", fit="square", apply_mat=true)
+  wood = merge([core, posts, slats_fb, slats_lr, lid]) | vcolor_ao(strength=0.40, radius=0.18, blur=1)
+  merge([wood, straps]) | ground()
+}
+
+def domino_tile(seed=1) = box(0.09, 0.78, 0.42, anchor=bottom)
+  | bevel(all, 0.01, segs=1)
+  | trim(wood_trim, "pale_pine", proj="face", fit="meter", apply_mat=true)
+  | uv_jitter(offset=(1.0, 0.0), seed=seed)
+  | tint("#e2c79d", strength=1.0, blend="mul")
+  | vcolor_jitter(val=0.08, hue=0.02, seed=seed * 13, by="island")
+  | collider("box")
+  | extras(mass=0.8, restitution=0.22)
 
 # Static arena slab, launch ramp & backstop
 floor_slab = box(6.8, 0.24, 3.0, anchor=bottom)
@@ -209,19 +574,19 @@ striker = sphere(0.28, segs=24, rings=16)
   | collider("sphere")
   | extras(mass=6.0, vx=2.6, restitution=0.35, friction=0.25)
 
-# Domino chain
-domino_1 = box(0.09, 0.78, 0.42, anchor=bottom) | bevel(all, 0.01) | move(-0.60, 0.24, 0.0)  | mat(domino_wood) | collider("box") | extras(mass=0.8, restitution=0.22)
-domino_2 = box(0.09, 0.78, 0.42, anchor=bottom) | bevel(all, 0.01) | move(-0.14, 0.24, 0.02) | mat(domino_wood) | collider("box") | extras(mass=0.8, restitution=0.22)
-domino_3 = box(0.09, 0.78, 0.42, anchor=bottom) | bevel(all, 0.01) | move( 0.32, 0.24, 0.04) | mat(domino_wood) | collider("box") | extras(mass=0.8, restitution=0.22)
-domino_4 = box(0.09, 0.78, 0.42, anchor=bottom) | bevel(all, 0.01) | move( 0.78, 0.24, 0.02) | mat(domino_wood) | collider("box") | extras(mass=0.8, restitution=0.22)
-domino_5 = box(0.09, 0.78, 0.42, anchor=bottom) | bevel(all, 0.01) | move( 1.24, 0.24, 0.0)  | mat(domino_wood) | collider("box") | extras(mass=0.8, restitution=0.22)
+# Domino chain (trim-sheet pale pine tinted warm)
+domino_1 = domino_tile(1) | move(-0.60, 0.24, 0.0)
+domino_2 = domino_tile(2) | move(-0.14, 0.24, 0.02)
+domino_3 = domino_tile(3) | move( 0.32, 0.24, 0.04)
+domino_4 = domino_tile(4) | move( 0.78, 0.24, 0.02)
+domino_5 = domino_tile(5) | move( 1.24, 0.24, 0.0)
 
-# Stacked oak crates & glazed teal ceramic target spheres
-crate_a = box(0.46, 0.46, 0.46, anchor=bottom) | bevel(all, 0.018) | move(1.98, 0.24, -0.26) | mat(crate_oak) | collider("box") | extras(mass=0.9, restitution=0.25)
-crate_b = box(0.46, 0.46, 0.46, anchor=bottom) | bevel(all, 0.018) | move(1.98, 0.24,  0.26) | mat(crate_oak) | collider("box") | extras(mass=0.9, restitution=0.25)
-crate_c = box(0.44, 0.44, 0.44, anchor=bottom) | bevel(all, 0.018) | move(1.98, 0.70,  0.00) | mat(crate_oak) | collider("box") | extras(mass=0.75, restitution=0.25)
+# Stacked plaza-style slatted crates & glazed teal ceramic target spheres
+crate_a = mini_crate(0.48, 0.48, 0.48, style=0) | move(1.98, 0.24, -0.27) | collider("box") | extras(mass=0.9, restitution=0.25)
+crate_b = mini_crate(0.48, 0.48, 0.48, style=1) | move(1.98, 0.24,  0.27) | collider("box") | extras(mass=0.9, restitution=0.25)
+crate_c = mini_crate(0.44, 0.44, 0.44, style=0) | move(1.98, 0.72,  0.00) | collider("box") | extras(mass=0.75, restitution=0.25)
 
-ceramic_1 = sphere(0.22, segs=22, rings=14) | move(1.98, 1.36, 0.0)   | mat(teal_glaze) | collider("sphere") | extras(mass=0.65, restitution=0.52)
+ceramic_1 = sphere(0.22, segs=22, rings=14) | move(1.98, 1.38, 0.0)   | mat(teal_glaze) | collider("sphere") | extras(mass=0.65, restitution=0.52)
 ceramic_2 = sphere(0.20, segs=22, rings=14) | move(2.58, 0.44, -0.34) | mat(teal_glaze) | collider("sphere") | extras(mass=0.60, restitution=0.55)
 ceramic_3 = sphere(0.20, segs=22, rings=14) | move(2.58, 0.44,  0.34) | mat(teal_glaze) | collider("sphere") | extras(mass=0.60, restitution=0.55)
 
@@ -296,9 +661,32 @@ rim = point_light(color="#7ab8ff", intensity=8.5, range=8.0, pos=(1.8, 1.8, 1.6)
 	{
 		id: 'diving_helmet',
 		name: 'Mark V Diving Helmet (Copper)',
-		source: `# Vintage Mark V Brass & Hammered Copper Deep-Sea Diving Helmet
+		requiresSamples: true,
+		source: `# Vintage Mark V Brass & Hammered Copper Deep-Sea Diving Helmet (with trim-sheet oak plinth)
 import "std/masks.kiln"
 import "std/materials.kiln"
+
+wood_trim = trim_sheet(
+  load_mat("samples/wood_trim.ktx2", mode="uv", normal_strength=1.0, tileable=true),
+  size=(512, 512), meters=1.6, pad_px=2,
+  regions={
+    oak_plank:      strip(v=(0.00, 0.25), meters=1.6),
+    chestnut_plank: strip(v=(0.25, 0.50), meters=1.6),
+    dark_beam:      strip(v=(0.50, 0.75), meters=1.8),
+    pale_pine:      strip(v=(0.75, 1.00), meters=1.6),
+  }
+)
+
+iron_trim = trim_sheet(
+  load_mat("samples/iron_trim.ktx2", mode="uv", normal_strength=1.0, tileable=true),
+  size=(512, 512), meters=1.2, pad_px=2,
+  regions={
+    iron_hoop:    strip(v=(0.00, 0.25), meters=1.2),
+    wrought_iron: strip(v=(0.25, 0.50), meters=1.2),
+    rusted_iron:  strip(v=(0.50, 0.75), meters=1.2),
+    aged_brass:   strip(v=(0.75, 1.00), meters=1.2),
+  }
+)
 
 material hammered_copper {
   dimples = hammered(scale=20.0, depth=0.95, seed=11)
@@ -312,17 +700,6 @@ material hammered_copper {
 }
 
 material aged_brass = smart_aged_bronze(patina=0.26, wear=0.68, seed=31)
-material weathered_oak {
-  p  = planks(scale=5.0, ratio=5.0, stagger=0.0, gap=0.015, bevel=0.03, vary=0.18, grain=0, seed=50)
-  wg = wood_grain(ring_scale=12, pore_scale=80, warp=0.45, splits=0.15, seed=51)
-    | cell_uv(p, rot=90, jitter_rot=2.0, jitter_offset=1, jitter_scale=0.12)
-  h  = clamp(p.height * 0.74 + wg.height * 0.26 * p.mask, 0, 1)
-  col = wg.tone
-    | gradient([(0.0, "#332216"), (0.45, "#674a32"), (1.0, "#9a7a5a")])
-    | hsl(light=(p.cell_id - 0.5) * 0.08)
-  pbr(color=col, rough=clamp(0.60 + wg.pores * 0.22, 0.54, 0.90), metal=0.0,
-      height=h * 0.08, tileable=true, uv_scale=(1.6, 1.6))
-}
 material ocean_glass = pbr(color="#a9e2ea", rough=0.05, metal=0.0)
   | transmission(factor=0.86, ior=1.52, thickness=0.06, attenuation_color="#0b5566", attenuation_dist=0.14)
 
@@ -343,9 +720,34 @@ def grille_bar_z(span, bow, r=0.0036, y_off=0.0, segs=8) = sweep(
 )
 
 PLINTH_H = 0.064
-oak_base = box(0.56, PLINTH_H, 0.54, anchor=bottom)
-  | bevel(top_rim, 0.024, segs=2)
-  | mat(weathered_oak)
+_plinth_skirt = box(0.59, 0.026, 0.57, anchor=bottom)
+  | bevel(top_rim, 0.006, segs=1)
+  | trim(wood_trim, "dark_beam", proj="face", fit="meter", apply_mat=true)
+
+_plinth_core = box(0.54, 0.032, 0.52, anchor=bottom)
+  | move(y=0.026)
+  | trim(wood_trim, "dark_beam", proj="face", fit="meter", apply_mat=true)
+
+_plinth_boards = merge([
+  box(0.556, 0.038, 0.128, anchor=bottom)
+    | bevel(all, 0.005, segs=1)
+    | move(0, 0.026, -0.201 + i * 0.134)
+  for i in range(4)
+])
+  | trim(wood_trim, "oak_plank", proj="face", fit="meter", apply_mat=true)
+  | uv_jitter(offset=(1.0, 0.0), seed=51)
+  | vcolor_jitter(val=0.12, hue=0.02, sat=0.07, seed=53, by="island")
+
+_plinth_corners = merge([
+  box(0.060, 0.032, 0.060, anchor=bottom)
+    | bevel(all, 0.004, segs=1)
+    | move(sx * 0.258, 0.026, sz * 0.248)
+  for sx in [-1, 1]
+  for sz in [-1, 1]
+]) | trim(iron_trim, "aged_brass", proj="face", fit="meter", apply_mat=true)
+
+oak_base = merge([_plinth_skirt, _plinth_core, _plinth_boards, _plinth_corners])
+  | vcolor_ao(strength=0.35, radius=0.14, blur=1)
   | collider("box")
   | extras(physics="static")
 

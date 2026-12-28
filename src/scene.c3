@@ -285,6 +285,8 @@ struct SceneMaterial
 	int normal_tex;
 	int ao_tex;
 	int emissive_tex;
+	int transmission_tex;
+	int clearcoat_tex;
 }
 
 struct SceneMeshPrim
@@ -893,19 +895,24 @@ fn void? Scene.load_glb(&self, char[] glb_bytes) => @pool()
 		if (gm.unlit) sm.flags |= MAT_FLAG_UNLIT;
 		if (gm.doubleSided) sm.flags |= MAT_FLAG_DOUBLE_SIDED;
 		if (gm.alphaMode == MASK || gm.alphaMode == CUTOFF) sm.flags |= MAT_FLAG_MASK;
-		sm.transparent = (gm.alphaMode == BLEND) || (sm.transmission_factor > 0.01f);
-
 		int bc_i = texture_image_index(g, gm.baseColorTexture);
 		int mr_i = texture_image_index(g, gm.metallicRoughnessTexture);
 		int nm_i = texture_image_index(g, gm.normalTexture);
 		int ao_i = texture_image_index(g, gm.occlusionTexture);
 		int em_i = texture_image_index(g, gm.emissiveTexture);
+		int tr_i = texture_image_index(g, gm.transmission.texture);
+		int cc_i = texture_image_index(g, gm.clearcoat.texture);
 
 		sm.base_color_tex = (bc_i >= 0 && (sz)bc_i < img_count) ? img_remap[bc_i] : -1;
 		sm.mr_tex = (mr_i >= 0 && (sz)mr_i < img_count) ? img_remap[mr_i] : -1;
 		sm.normal_tex = (nm_i >= 0 && (sz)nm_i < img_count) ? img_remap[nm_i] : -1;
 		sm.ao_tex = (ao_i >= 0 && (sz)ao_i < img_count) ? img_remap[ao_i] : -1;
 		sm.emissive_tex = (em_i >= 0 && (sz)em_i < img_count) ? img_remap[em_i] : -1;
+		sm.transmission_tex = (tr_i >= 0 && (sz)tr_i < img_count) ? img_remap[tr_i] : -1;
+		sm.clearcoat_tex = (cc_i >= 0 && (sz)cc_i < img_count) ? img_remap[cc_i] : -1;
+
+		// Packed atlases mix opaque and transmissive regions via transmission_tex, so keep them in the depth-writing opaque pass.
+		sm.transparent = (gm.alphaMode == BLEND) || (sm.transmission_factor > 0.01f && sm.transmission_tex < 0);
 
 		if (sm.normal_tex >= 0) sm.flags |= MAT_FLAG_NORMAL_MAP;
 		self.materials.push(sm);
@@ -925,6 +932,8 @@ fn void? Scene.load_glb(&self, char[] glb_bytes) => @pool()
 			.normal_tex = -1,
 			.ao_tex = -1,
 			.emissive_tex = -1,
+			.transmission_tex = -1,
+			.clearcoat_tex = -1,
 		});
 	}
 

@@ -237,6 +237,8 @@ export class BrowserVfs {
 		const samples = [
 			{ url: './samples/cobble_pbr.ktx2', path: 'samples/cobble_pbr.ktx2' },
 			{ url: './samples/terracotta_tile.ktx2', path: 'samples/terracotta_tile.ktx2' },
+			{ url: './samples/wood_trim.ktx2', path: 'samples/wood_trim.ktx2' },
+			{ url: './samples/iron_trim.ktx2', path: 'samples/iron_trim.ktx2' },
 		];
 		const loaded = [];
 		for (const s of samples) {

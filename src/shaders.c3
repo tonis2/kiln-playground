@@ -37,6 +37,8 @@ struct ObjectMatUniforms {
 @group(1) @binding(4) var normal_tex: texture_2d<f32>;
 @group(1) @binding(5) var ao_tex: texture_2d<f32>;
 @group(1) @binding(6) var emissive_tex: texture_2d<f32>;
+@group(1) @binding(7) var transmission_tex: texture_2d<f32>;
+@group(1) @binding(8) var clearcoat_tex: texture_2d<f32>;
 
 struct VertexIn {
     @location(0) pos: vec3<f32>,
@@ -194,9 +196,10 @@ fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0)
     let f0_dielectric_val = pow((ior - 1.0) / (ior + 1.0), 2.0);
     let f0 = mix(vec3<f32>(f0_dielectric_val), base_lin, metallic);
 
-    let clearcoat = clamp(obj.ext_params.x, 0.0, 1.0);
-    let cc_rough = clamp(obj.ext_params.y, 0.045, 1.0);
-    let transmission = clamp(obj.ext_params.z, 0.0, 1.0);
+    let cc_sample = textureSample(clearcoat_tex, mat_sampler, in.uv);
+    let clearcoat = clamp(obj.ext_params.x * cc_sample.r, 0.0, 1.0);
+    let cc_rough = clamp(obj.ext_params.y * cc_sample.g, 0.045, 1.0);
+    let transmission = clamp(obj.ext_params.z * textureSample(transmission_tex, mat_sampler, in.uv).r, 0.0, 1.0);
     let sheen_color = obj.sheen_params.rgb;
     let sheen_rough = clamp(obj.sheen_params.w, 0.05, 1.0);
 

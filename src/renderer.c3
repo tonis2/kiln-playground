@@ -456,8 +456,8 @@ fn void Renderer.init(&self, Allocator allocator, uint width, uint height, uint 
 	};
 	self.scene_bg = wgpu::deviceCreateBindGroup(self.device, &scene_bg_desc);
 
-	// Group 1: ObjectMatUniforms + Sampler + 5 textures
-	wgpu::BindGroupLayoutEntry[7] mat_entries = {
+	// Group 1: ObjectMatUniforms + Sampler + 7 textures
+	wgpu::BindGroupLayoutEntry[9] mat_entries = {
 		{ .binding = 0, .visibility = wgpu::SHADER_STAGE_VERTEX | wgpu::SHADER_STAGE_FRAGMENT, .buffer = { .type = wgpu::BUFFER_BINDING_TYPE_UNIFORM, .min_binding_size = (ulong)ObjectMatUniforms::size } },
 		{ .binding = 1, .visibility = wgpu::SHADER_STAGE_FRAGMENT, .sampler = { .type = wgpu::SAMPLER_BINDING_TYPE_FILTERING } },
 		{ .binding = 2, .visibility = wgpu::SHADER_STAGE_FRAGMENT, .texture = { .sample_type = wgpu::TEXTURE_SAMPLE_TYPE_FLOAT, .view_dimension = wgpu::TEXTURE_VIEW_DIMENSION_2D } },
@@ -465,9 +465,11 @@ fn void Renderer.init(&self, Allocator allocator, uint width, uint height, uint 
 		{ .binding = 4, .visibility = wgpu::SHADER_STAGE_FRAGMENT, .texture = { .sample_type = wgpu::TEXTURE_SAMPLE_TYPE_FLOAT, .view_dimension = wgpu::TEXTURE_VIEW_DIMENSION_2D } },
 		{ .binding = 5, .visibility = wgpu::SHADER_STAGE_FRAGMENT, .texture = { .sample_type = wgpu::TEXTURE_SAMPLE_TYPE_FLOAT, .view_dimension = wgpu::TEXTURE_VIEW_DIMENSION_2D } },
 		{ .binding = 6, .visibility = wgpu::SHADER_STAGE_FRAGMENT, .texture = { .sample_type = wgpu::TEXTURE_SAMPLE_TYPE_FLOAT, .view_dimension = wgpu::TEXTURE_VIEW_DIMENSION_2D } },
+		{ .binding = 7, .visibility = wgpu::SHADER_STAGE_FRAGMENT, .texture = { .sample_type = wgpu::TEXTURE_SAMPLE_TYPE_FLOAT, .view_dimension = wgpu::TEXTURE_VIEW_DIMENSION_2D } },
+		{ .binding = 8, .visibility = wgpu::SHADER_STAGE_FRAGMENT, .texture = { .sample_type = wgpu::TEXTURE_SAMPLE_TYPE_FLOAT, .view_dimension = wgpu::TEXTURE_VIEW_DIMENSION_2D } },
 	};
 	wgpu::BindGroupLayoutDescriptor mat_bgl_desc = {
-		.entries_count = 7,
+		.entries_count = 9,
 		.entries = &mat_entries,
 	};
 	self.mat_bgl = wgpu::deviceCreateBindGroupLayout(self.device, &mat_bgl_desc);
@@ -621,8 +623,10 @@ fn void Renderer.upload_scene(&self, Scene* scene)
 		wgpu::TextureView nm_v = self.pick_tex_view(sm.normal_tex, self.flat_normal_tex.view);
 		wgpu::TextureView ao_v = self.pick_tex_view(sm.ao_tex, self.white_tex.view);
 		wgpu::TextureView em_v = self.pick_tex_view(sm.emissive_tex, self.white_tex.view);
+		wgpu::TextureView tr_v = self.pick_tex_view(sm.transmission_tex, self.white_tex.view);
+		wgpu::TextureView cc_v = self.pick_tex_view(sm.clearcoat_tex, self.white_tex.view);
 
-		wgpu::BindGroupEntry[7] entries = {
+		wgpu::BindGroupEntry[9] entries = {
 			{ .binding = 0, .buffer = ub, .offset = 0, .size = (ulong)ObjectMatUniforms::size },
 			{ .binding = 1, .sampler = self.sampler },
 			{ .binding = 2, .texture_view = bc_v },
@@ -630,10 +634,12 @@ fn void Renderer.upload_scene(&self, Scene* scene)
 			{ .binding = 4, .texture_view = nm_v },
 			{ .binding = 5, .texture_view = ao_v },
 			{ .binding = 6, .texture_view = em_v },
+			{ .binding = 7, .texture_view = tr_v },
+			{ .binding = 8, .texture_view = cc_v },
 		};
 		wgpu::BindGroupDescriptor bg_desc = {
 			.layout = self.mat_bgl,
-			.entries_count = 7,
+			.entries_count = 9,
 			.entries = &entries,
 		};
 		wgpu::BindGroup bg = wgpu::deviceCreateBindGroup(self.device, &bg_desc);

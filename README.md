@@ -4,12 +4,12 @@ Split-screen browser playground for [kiln](https://github.com/tonis2/kiln) and [
 
 ## Features
 
-- **512px default PBR bake** (`128` / `256` / `512` / `1024`) with interactive `Fast` bake mode and persistent UV-space bake caching inside `kiln_wasm.wasm`.
-- **Showcase Presets**: Treasure Chest (Hero PBR + dispersive crimson ruby), Physics Contraption (static ramp, rolling brass striker, dominoes, crates & glossy clearcoat spheres), Animated Clockwork Gears, Mark V Diving Helmet, Mossy Rune Golem (SDF sculpt), and External KTX2 Material Shaderball.
+- **512px default PBR bake** (`128` / `256` / `512` / `1024`) with interactive `Fast` bake mode, optional **Single Atlas** packing (`SINGLE_ATLAS` flag to wrap multi-material scenes into one compact shared texture atlas), and persistent UV-space bake caching inside `kiln_wasm.wasm`.
+- **Showcase Presets**: Trim-Sheet Treasure Chest (beveled oak planks/staves, riveted iron bands & dispersive crimson ruby), Trim Sheet Crates & Coopered Barrel (`plaza_game`-style `wooden_crate` & 12-stave barrel sharing 2 KTX2 sheets), Physics Contraption (static ramp, pine dominoes, trim-sheet crates & glossy clearcoat spheres), Animated Clockwork Gears, Mark V Diving Helmet (with planked trim-sheet oak plinth), Mossy Rune Golem (SDF sculpt), and External KTX2 Material Shaderball.
 - **Material Viewer** (`Materials` tab): Parses every built `.glb` directly in JS to show swatches, metallic/roughness values, extension badges (`Clearcoat`, `Trans`, `Volume`, `Sheen`, `Emissive`), clickable texture thumbnails with zoom lightbox, and one-click **Shaderball** preview in the live WebGPU viewport.
 - **Browser VFS & KTX2 Loader** (`Assets` tab + `window.kilnVfs`): Drag/drop or fetch external `.png`, `.jpg`, `.ktx2` (including multi-layer `three.layers` UASTC+Zstd via pure-C3 RFC 8878 decompression and ETC1S/BasisLZ), and `.kiln` modules into raw-byte storage persisted in IndexedDB.
   - Programmatic API: `await window.kilnVfs.put('textures/wall.ktx2', uint8Array)`.
-  - Bundle includes `web/samples/cobble_pbr.ktx2` (3-layer UASTC+Zstd) and `web/samples/terracotta_tile.ktx2` (ETC1S/BasisLZ).
+  - Bundle includes `web/samples/cobble_pbr.ktx2` (3-layer UASTC+Zstd), `web/samples/terracotta_tile.ktx2` (ETC1S/BasisLZ), `web/samples/wood_trim.ktx2` (512×512 2-layer wood trim sheet), and `web/samples/iron_trim.ktx2` (512×512 3-layer metal+ORM trim sheet).
 - **MCP Relay Server (`server/`)**: Zero-dependency Go binary that serves `./web` and relays multiple isolated browser tabs over `/ws/<token>` and `/mcp/<token>` (plus an optional local single-session `-allow-legacy` mode) so AI agents can edit code, upload assets, inspect materials/scene info, drive the camera & physics, and capture WebGPU PNG screenshots directly from your browser tab.
 - **On-Demand WebGPU Rendering**: Renders frames only when the scene, camera, overlays, physics, or animations update, pauses when the tab is hidden, and caps DPR to `1` on software WebGPU adapters.
 

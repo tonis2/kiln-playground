@@ -86,6 +86,8 @@ export function parseGlbMaterials(glbBytes) {
 		addTex('Metal / Rough', pbr.metallicRoughnessTexture);
 		addTex('AO', m.occlusionTexture);
 		addTex('Emissive', m.emissiveTexture);
+		addTex('Transmission', tr?.transmissionTexture);
+		addTex('Clearcoat', cc?.clearcoatTexture);
 
 		const badges = [];
 		if (m.alphaMode && m.alphaMode !== 'OPAQUE') badges.push(m.alphaMode);

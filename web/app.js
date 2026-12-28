@@ -8,6 +8,7 @@ import { McpClient } from './mcp-client.js';
 const KILN_FLAG_BAKE = 1 << 0;
 const KILN_FLAG_SKIP_FLAT = 1 << 1;
 const KILN_FLAG_QUANTIZE = 1 << 3;
+const KILN_FLAG_SINGLE_ATLAS = 1 << 5;
 const KILN_FLAG_FAST_BAKE = 1 << 8;
 
 // Viewer WASM flags (src/renderer.c3)
@@ -73,6 +74,7 @@ const els = {
 	optBake: document.getElementById('opt-bake'),
 	optBakeRes: document.getElementById('opt-bake-res'),
 	optFastBake: document.getElementById('opt-fast-bake'),
+	optAtlas: document.getElementById('opt-atlas'),
 	optQuantize: document.getElementById('opt-quantize'),
 	btnRebuild: document.getElementById('btn-rebuild'),
 	buildSpinner: document.getElementById('build-spinner'),
@@ -285,12 +287,14 @@ function refreshMaterialInspector(glbBytes) {
 		nameEl.textContent = mat.name;
 		titleRow.append(swatch, nameEl);
 
-		const previewBtn = document.createElement('button');
-		previewBtn.className = 'btn btn-sm';
-		previewBtn.textContent = 'Shaderball';
-		previewBtn.addEventListener('click', () => previewMaterialOnShaderball(mat.name, null));
-
-		top.append(titleRow, previewBtn);
+		top.appendChild(titleRow);
+		if (mat.name !== 'atlas' && !mat.name.startsWith('__tex_mat_')) {
+			const previewBtn = document.createElement('button');
+			previewBtn.className = 'btn btn-sm';
+			previewBtn.textContent = 'Shaderball';
+			previewBtn.addEventListener('click', () => previewMaterialOnShaderball(mat.name, null));
+			top.appendChild(previewBtn);
+		}
 		card.appendChild(top);
 
 		const meta = document.createElement('div');
@@ -405,6 +409,7 @@ function computeKilnFlags() {
 	if (bake) {
 		kilnFlags |= KILN_FLAG_BAKE;
 		if (els.optFastBake?.checked) kilnFlags |= KILN_FLAG_FAST_BAKE | KILN_FLAG_SKIP_FLAT;
+		if (els.optAtlas?.checked) kilnFlags |= KILN_FLAG_SINGLE_ATLAS;
 	}
 	if (els.optQuantize.checked) kilnFlags |= KILN_FLAG_QUANTIZE;
 	return kilnFlags;
@@ -422,7 +427,7 @@ async function previewMaterialOnShaderball(label, vfsPath) {
 		type: 'build_glb',
 		source: src,
 		bakeRes: Number(els.optBakeRes.value),
-		flags: computeKilnFlags(),
+		flags: computeKilnFlags() & ~KILN_FLAG_SINGLE_ATLAS,
 	});
 
 	building = false;
@@ -725,6 +730,8 @@ function applyBuildOverrides(params = {}) {
 	if (typeof params.bake === 'boolean') els.optBake.checked = params.bake;
 	if (params.bake_res != null) els.optBakeRes.value = String(params.bake_res);
 	if (typeof params.fast_bake === 'boolean') els.optFastBake.checked = params.fast_bake;
+	if (typeof params.atlas === 'boolean') els.optAtlas.checked = params.atlas;
+	if (typeof params.quantize === 'boolean') els.optQuantize.checked = params.quantize;
 }
 
 function base64ToBytes(b64) {
@@ -833,6 +840,8 @@ const mcpClient = new McpClient({
 			bake: els.optBake.checked,
 			bake_res: Number(els.optBakeRes.value),
 			fast_bake: els.optFastBake.checked,
+			atlas: els.optAtlas.checked,
+			quantize: els.optQuantize.checked,
 		}),
 		set_code: async (params) => {
 			if (typeof params.code !== 'string') throw new Error('code must be a string');
@@ -1095,6 +1104,9 @@ function wireEvents() {
 		}
 	});
 
+	for (const ctrl of [els.optBake, els.optBakeRes, els.optFastBake, els.optAtlas, els.optQuantize]) {
+		ctrl.addEventListener('change', () => setDirty(true));
+	}
 	els.btnRebuild.addEventListener('click', rebuild);
 	els.btnDownload.addEventListener('click', () => {
 		if (!lastGlb) return;
@@ -1264,6 +1276,15 @@ async function boot() {
 		els.fallbackBanner.hidden = false;
 		els.fallbackBanner.textContent = `WebGPU unavailable (${err?.message ?? err}) — showing Kiln CPU preview. Editing and .glb export still work.`;
 		showConsole(`WebGPU init failed: ${err?.message ?? err}`, true);
+	}
+
+	if (PRESETS[0]?.requiresSamples) {
+		els.loadingText.textContent = 'Loading sample KTX2 trim sheets…';
+		try {
+			await vfs.ensureSamplePack();
+		} catch (err) {
+			showConsole(`Failed to load sample KTX2 pack: ${err?.message ?? err}`, false);
+		}
 	}
 
 	els.loadingText.textContent = 'Building initial scene…';
