@@ -77,20 +77,24 @@ fn int viewer_load_glb(char* ptr, sz len) @cname("viewer_load_glb") @wasm
 	g.physics.build_from_scene(&g.scene, force_dynamic: false);
 	g.cam.fit_scene(&g.scene);
 	g.renderer.upload_scene(&g.scene);
+	g.scene.release_texture_pixels();
 	return 0;
 }
 
 fn void viewer_render_frame(float dt) @cname("viewer_render_frame") @wasm
 {
 	if (!g.ready || !g.renderer.initialized) return;
-	float clamped = math::clamp(dt, 0.0f, 0.05f);
-	if ((g.flags & FLAG_ANIM_PLAY) != 0)
+	@pool()
 	{
-		g.time += clamped;
-	}
-	g.physics.step(&g.scene, clamped);
-	g.scene.update_transforms(g.time, (g.flags & FLAG_ANIM_PLAY) != 0);
-	g.renderer.render_frame(&g.scene, &g.physics, &g.cam, g.shading_mode, g.flags, g.time);
+		float clamped = math::clamp(dt, 0.0f, 0.05f);
+		if ((g.flags & FLAG_ANIM_PLAY) != 0)
+		{
+			g.time += clamped;
+		}
+		g.physics.step(&g.scene, clamped);
+		g.scene.update_transforms(g.time, (g.flags & FLAG_ANIM_PLAY) != 0);
+		g.renderer.render_frame(&g.scene, &g.physics, &g.cam, g.shading_mode, g.flags, g.time);
+	};
 }
 
 fn void viewer_orbit(float dx, float dy) @cname("viewer_orbit") @wasm

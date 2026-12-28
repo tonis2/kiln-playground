@@ -9,7 +9,7 @@
 			"sources": ["src/**"],
 			"dependencies": ["wgpu", "gltf", "image", "collision"],
 			"target": "wasm32",
-			"opt": "O2",
+			"opt": "O3",
 			"debug-info": "none",
 			"link-libc": false,
 			"no-entry": true,

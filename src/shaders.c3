@@ -279,8 +279,9 @@ fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0)
 
     if (transmission > 0.001) {
         let fres = fresnel_schlick(n_dot_v, vec3<f32>(f0_dielectric_val)).x;
-        let trans_tint = eval_studio_env(refract(-v, n, 1.0 / ior), roughness * 0.35) * base_lin;
-        lo = lo + trans_tint * transmission * 0.55 * env_strength;
+        let vol_tint = obj.pad0.rgb;
+        let trans_tint = eval_studio_env(refract(-v, n, 1.0 / ior), roughness * 0.35) * base_lin * vol_tint;
+        lo = lo + trans_tint * transmission * 0.70 * env_strength;
         alpha = clamp(mix(alpha, max(0.18, fres * 0.92 + 0.14), transmission), 0.12, 1.0);
     }
 

@@ -28,17 +28,22 @@
 						<span>Preset</span>
 						<select id="preset-select"></select>
 					</label>
-					<label class="check-group" title="Bake procedural PBR textures (PNG)">
+					<label class="check-group" title="Bake procedural PBR textures (uncheck for ~20ms flat preview)">
 						<input type="checkbox" id="opt-bake" checked />
 						<span>Bake PBR</span>
 					</label>
 					<label class="ctrl-group">
 						<span>Res</span>
 						<select id="opt-bake-res">
-							<option value="256" selected>256</option>
+							<option value="128" selected>128</option>
+							<option value="256">256</option>
 							<option value="512">512</option>
 							<option value="1024">1024</option>
 						</select>
+					</label>
+					<label class="check-group" title="Fast interactive bake (8 AO samples, skips flat materials)">
+						<input type="checkbox" id="opt-fast-bake" checked />
+						<span>Fast</span>
 					</label>
 					<label class="check-group" title="Enable KHR_mesh_quantization">
 						<input type="checkbox" id="opt-quantize" />

@@ -1,9 +1,11 @@
-import { createViewerBridge } from './bridge.js';
+import { createBridge } from './webgpu.js';
 import { PRESETS } from './presets.js';
 
 // Kiln WASM flags (kiln/src/wasm/api.c3)
 const KILN_FLAG_BAKE = 1 << 0;
+const KILN_FLAG_SKIP_FLAT = 1 << 1;
 const KILN_FLAG_QUANTIZE = 1 << 3;
+const KILN_FLAG_FAST_BAKE = 1 << 8;
 
 // Viewer WASM flags (src/renderer.c3)
 const VIEW_FLAG_GRID = 1 << 0;
@@ -27,6 +29,7 @@ const els = {
 	presetSelect: document.getElementById('preset-select'),
 	optBake: document.getElementById('opt-bake'),
 	optBakeRes: document.getElementById('opt-bake-res'),
+	optFastBake: document.getElementById('opt-fast-bake'),
 	optQuantize: document.getElementById('opt-quantize'),
 	btnRebuild: document.getElementById('btn-rebuild'),
 	buildSpinner: document.getElementById('build-spinner'),
@@ -177,6 +180,11 @@ async function initWebGPU() {
 	const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
 	if (!adapter) return false;
 	const device = await adapter.requestDevice();
+	device.addEventListener('uncapturederror', (e) => {
+		const msg = e.error?.message ?? String(e.error);
+		console.error('WebGPU uncaptured error:', msg);
+		showConsole(`WebGPU error: ${msg}`, false);
+	});
 	const queue = device.queue;
 	const context = els.gpuCanvas.getContext('webgpu');
 	const canvasFormat = navigator.gpu.getPreferredCanvasFormat();
@@ -184,7 +192,7 @@ async function initWebGPU() {
 
 	syncCanvasSize();
 
-	const bridge = createViewerBridge();
+	const bridge = createBridge();
 	bridge.setPreInitialized(adapter, device, queue, context, canvasFormat);
 
 	const response = await fetch('./viewer.wasm');
@@ -269,7 +277,10 @@ async function rebuild() {
 	const bake = els.optBake.checked;
 	const bakeRes = Number(els.optBakeRes.value);
 	let kilnFlags = 0;
-	if (bake) kilnFlags |= KILN_FLAG_BAKE;
+	if (bake) {
+		kilnFlags |= KILN_FLAG_BAKE;
+		if (els.optFastBake?.checked) kilnFlags |= KILN_FLAG_FAST_BAKE | KILN_FLAG_SKIP_FLAT;
+	}
 	if (els.optQuantize.checked) kilnFlags |= KILN_FLAG_QUANTIZE;
 
 	const res = await callWorker({
@@ -516,6 +527,7 @@ async function boot() {
 		els.gpuCanvas.hidden = true;
 		els.fallbackCanvas.hidden = false;
 		els.fallbackBanner.hidden = false;
+		els.fallbackBanner.textContent = `WebGPU unavailable (${err?.message ?? err}) — showing Kiln CPU preview. Editing and .glb export still work.`;
 		showConsole(`WebGPU init failed: ${err?.message ?? err}`, true);
 	}
 	els.loadingText.textContent = 'Building initial scene…';

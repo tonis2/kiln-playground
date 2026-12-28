@@ -6,8 +6,6 @@ import std::math;
 import wgpu;
 import collision;
 
-extern fn void js_set_blend_mode(uint mode) @cname("js_set_blend_mode");
-
 const uint FLAG_GRID        = 1u << 0;
 const uint FLAG_COLLIDERS   = 1u << 1;
 const uint FLAG_LIGHTS      = 1u << 2;
@@ -222,7 +220,7 @@ fn wgpu::RenderPipeline build_pbr_pipeline(
 	wgpu::TextureFormat format,
 	wgpu::CullMode cull_mode,
 	wgpu::OptionalBool depth_write,
-	uint blend_mode) @local
+	bool alpha_blend) @local
 {
 	wgpu::VertexAttribute[5] attrs = {
 		{ .format = wgpu::VERTEX_FORMAT_FLOAT32X3, .offset = 0,  .shader_location = 0 },
@@ -237,8 +235,21 @@ fn wgpu::RenderPipeline build_pbr_pipeline(
 		.attributes_count = 5,
 		.attributes = &attrs,
 	};
+	wgpu::BlendState blend = {
+		.color = {
+			.operation = wgpu::BLEND_OPERATION_ADD,
+			.src_factor = wgpu::BLEND_FACTOR_SRC_ALPHA,
+			.dst_factor = wgpu::BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+		},
+		.alpha = {
+			.operation = wgpu::BLEND_OPERATION_ADD,
+			.src_factor = wgpu::BLEND_FACTOR_ONE,
+			.dst_factor = wgpu::BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+		},
+	};
 	wgpu::ColorTargetState target = {
 		.format = format,
+		.blend = alpha_blend ? &blend : null,
 		.write_mask = wgpu::COLOR_WRITE_MASK_ALL,
 	};
 	wgpu::FragmentState frag = {
@@ -273,10 +284,7 @@ fn wgpu::RenderPipeline build_pbr_pipeline(
 		.multisample = ms,
 		.fragment = &frag,
 	};
-	js_set_blend_mode(blend_mode);
-	wgpu::RenderPipeline pipe = wgpu::deviceCreateRenderPipeline(device, &desc);
-	js_set_blend_mode(0);
-	return pipe;
+	return wgpu::deviceCreateRenderPipeline(device, &desc);
 }
 
 fn wgpu::RenderPipeline build_line_pipeline(
@@ -295,8 +303,21 @@ fn wgpu::RenderPipeline build_line_pipeline(
 		.attributes_count = 2,
 		.attributes = &attrs,
 	};
+	wgpu::BlendState blend = {
+		.color = {
+			.operation = wgpu::BLEND_OPERATION_ADD,
+			.src_factor = wgpu::BLEND_FACTOR_SRC_ALPHA,
+			.dst_factor = wgpu::BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+		},
+		.alpha = {
+			.operation = wgpu::BLEND_OPERATION_ADD,
+			.src_factor = wgpu::BLEND_FACTOR_ONE,
+			.dst_factor = wgpu::BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+		},
+	};
 	wgpu::ColorTargetState target = {
 		.format = format,
+		.blend = &blend,
 		.write_mask = wgpu::COLOR_WRITE_MASK_ALL,
 	};
 	wgpu::FragmentState frag = {
@@ -331,10 +352,7 @@ fn wgpu::RenderPipeline build_line_pipeline(
 		.multisample = ms,
 		.fragment = &frag,
 	};
-	js_set_blend_mode(1);
-	wgpu::RenderPipeline pipe = wgpu::deviceCreateRenderPipeline(device, &desc);
-	js_set_blend_mode(0);
-	return pipe;
+	return wgpu::deviceCreateRenderPipeline(device, &desc);
 }
 
 fn void Renderer.init(&self, Allocator allocator, uint width, uint height, uint format_u32)
@@ -467,9 +485,9 @@ fn void Renderer.init(&self, Allocator allocator, uint width, uint height, uint 
 	wgpu::ShaderModuleDescriptor pbr_sm_desc = { .next_in_chain = &pbr_src };
 	wgpu::ShaderModule pbr_sm = wgpu::deviceCreateShaderModule(self.device, &pbr_sm_desc);
 
-	self.pipe_opaque = build_pbr_pipeline(self.device, pbr_pl, pbr_sm, self.surface_format, wgpu::CULL_MODE_BACK, wgpu::OPTIONAL_BOOL_TRUE, 0);
-	self.pipe_opaque_2s = build_pbr_pipeline(self.device, pbr_pl, pbr_sm, self.surface_format, wgpu::CULL_MODE_NONE, wgpu::OPTIONAL_BOOL_TRUE, 0);
-	self.pipe_trans = build_pbr_pipeline(self.device, pbr_pl, pbr_sm, self.surface_format, wgpu::CULL_MODE_NONE, wgpu::OPTIONAL_BOOL_FALSE, 1);
+	self.pipe_opaque = build_pbr_pipeline(self.device, pbr_pl, pbr_sm, self.surface_format, wgpu::CULL_MODE_BACK, wgpu::OPTIONAL_BOOL_TRUE, false);
+	self.pipe_opaque_2s = build_pbr_pipeline(self.device, pbr_pl, pbr_sm, self.surface_format, wgpu::CULL_MODE_NONE, wgpu::OPTIONAL_BOOL_TRUE, false);
+	self.pipe_trans = build_pbr_pipeline(self.device, pbr_pl, pbr_sm, self.surface_format, wgpu::CULL_MODE_NONE, wgpu::OPTIONAL_BOOL_FALSE, true);
 
 	wgpu::BindGroupLayout[1] line_bgls = { self.scene_bgl };
 	wgpu::PipelineLayoutDescriptor line_pl_desc = { .bind_group_layouts_count = 1, .bind_group_layouts = &line_bgls };
@@ -989,6 +1007,7 @@ fn void Renderer.render_frame(&self, Scene* scene, PhysicsState* physics, OrbitC
 			.pbr_params = { sm.metallic, sm.roughness, sm.alpha_cutoff, (float)sm.flags },
 			.ext_params = { sm.clearcoat_factor, sm.clearcoat_roughness, sm.transmission_factor, sm.ior },
 			.sheen_params = { sm.sheen_color[0], sm.sheen_color[1], sm.sheen_color[2], sm.sheen_roughness },
+			.pad0 = { sm.volume_attenuation[0], sm.volume_attenuation[1], sm.volume_attenuation[2], 1.0f },
 		};
 		wgpu::queueWriteBuffer(self.queue, gd.ub, 0, &ou, (usz)ObjectMatUniforms::size);
 	}
@@ -1066,4 +1085,5 @@ fn void Renderer.render_frame(&self, Scene* scene, PhysicsState* physics, OrbitC
 	wgpu::commandBufferRelease(cmd);
 	wgpu::commandEncoderRelease(enc);
 	wgpu::textureViewRelease(frame_view);
+	wgpu::textureRelease(surf_tex.texture);
 }

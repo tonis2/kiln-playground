@@ -271,6 +271,7 @@ struct SceneMaterial
 	float ior;
 	float[3] sheen_color;
 	float sheen_roughness;
+	float[3] volume_attenuation;
 	uint flags;
 	bool transparent;
 	int base_color_tex;
@@ -440,6 +441,18 @@ fn void Scene.init(&self, Allocator allocator)
 	self.has_bounds = false;
 	self.total_verts = 0;
 	self.total_tris = 0;
+}
+
+fn void Scene.release_texture_pixels(&self)
+{
+	foreach (&t : self.textures)
+	{
+		if (t.rgba.len > 0)
+		{
+			alloc::free(self.allocator, t.rgba);
+			t.rgba = {};
+		}
+	}
 }
 
 fn void Scene.free(&self)
@@ -640,7 +653,6 @@ fn void? Scene.load_glb(&self, char[] glb_bytes) => @pool()
 	defer stream.close();
 
 	if (catch stream.load_all_buffers()) return SCENE_LOAD_FAILED~;
-	(void)stream.load_all_images();
 
 	gltf::Gltf* g = &stream.gltf;
 
@@ -650,7 +662,24 @@ fn void? Scene.load_glb(&self, char[] glb_bytes) => @pool()
 	for (sz i = 0; i < img_count; i++)
 	{
 		img_remap[i] = -1;
-		char[] bytes = stream.image_slots[i].data;
+		gltf::Image gi = g.images[i];
+		char[] bytes;
+		bool loaded_img = false;
+		if (gi.type == ENCODED_BIN && gi.view >= 0 && (sz)gi.view < g.bufferViews.len())
+		{
+			gltf::BufferView bv = g.bufferViews[(sz)gi.view];
+			if ((sz)bv.buffer >= stream.buffer_slots.len) continue;
+			gltf::BufferSlot buf_slot = stream.buffer_slots[(sz)bv.buffer];
+			if (buf_slot.ptr == null || (usz)bv.offset > (usz)buf_slot.len || (usz)bv.byteLength > (usz)buf_slot.len - (usz)bv.offset) continue;
+			bytes = buf_slot.ptr[(sz)bv.offset:(sz)bv.byteLength];
+		}
+		else
+		{
+			if (catch stream.load_image((uint)i)) continue;
+			loaded_img = true;
+			bytes = stream.image_slots[i].data;
+		}
+		defer if (loaded_img) stream.unload_image((uint)i);
 		if (bytes.len < 8) continue;
 
 		image::Image? decoded;
@@ -669,9 +698,18 @@ fn void? Scene.load_glb(&self, char[] glb_bytes) => @pool()
 			continue;
 		}
 		if (catch decoded) continue;
-		defer decoded.free();
 
-		char[] rgba = decoded.to_rgba(mem);
+		char[] rgba;
+		sz expected_len = (sz)decoded.width * (sz)decoded.height * 4;
+		if (decoded.format == RGBA && decoded.bit_depth == 8 && decoded.pixels.len >= expected_len)
+		{
+			rgba = decoded.pixels;
+		}
+		else
+		{
+			rgba = decoded.to_rgba(self.allocator);
+			decoded.free();
+		}
 		int tex_idx = (int)self.textures.len();
 		self.textures.push({
 			.width = decoded.width,
@@ -708,6 +746,14 @@ fn void? Scene.load_glb(&self, char[] glb_bytes) => @pool()
 			sm.sheen_color = { gm.sheen.color_factor.x, gm.sheen.color_factor.y, gm.sheen.color_factor.z };
 			sm.sheen_roughness = gm.sheen.roughness_factor;
 		}
+		if (gm.volume.present)
+		{
+			sm.volume_attenuation = { gm.volume.attenuation_color.x, gm.volume.attenuation_color.y, gm.volume.attenuation_color.z };
+		}
+		else
+		{
+			sm.volume_attenuation = { 1.0f, 1.0f, 1.0f };
+		}
 
 		sm.flags = 0;
 		if (gm.unlit) sm.flags |= MAT_FLAG_UNLIT;
@@ -739,6 +785,7 @@ fn void? Scene.load_glb(&self, char[] glb_bytes) => @pool()
 			.metallic = 0.0f,
 			.roughness = 0.5f,
 			.ior = 1.5f,
+			.volume_attenuation = { 1.0f, 1.0f, 1.0f },
 			.base_color_tex = -1,
 			.mr_tex = -1,
 			.normal_tex = -1,
@@ -1277,7 +1324,7 @@ fn float[<4>] sample_channel(SceneAnimChannel* ch, float t) @local
 	return v0 + (v1 - v0) * u;
 }
 
-fn void Scene.update_transforms(&self, float time, bool anim_playing)
+fn void Scene.update_transforms(&self, float time, bool anim_playing) => @pool()
 {
 	foreach (&n : self.nodes)
 	{

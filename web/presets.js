@@ -281,7 +281,7 @@ cols = [
   column(2.2) | move(sx * 1.25, 0.36, sz * 1.25)
   for sx in [-1, 1]
   for sz in [-1, 1]
-]
+] | merge()
 
 # Entablature & stepped roof
 lintel = box(3.15, 0.28, 3.15, anchor=bottom)
