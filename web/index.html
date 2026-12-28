@@ -15,6 +15,25 @@
 				<span class="brand-sub">C3 WASM · WebGPU</span>
 			</div>
 			<div class="topbar-actions">
+				<div class="mcp-wrap">
+					<button id="btn-mcp-toggle" class="btn btn-subtle mcp-btn" title="Connect a local AI agent via MCP bridge">
+						<span class="mcp-dot" id="mcp-dot"></span>
+						<span id="mcp-label">MCP: Off</span>
+					</button>
+					<div id="mcp-popover" class="mcp-popover" hidden>
+						<div class="popover-title">Local MCP Bridge</div>
+						<p class="popover-desc">Run the zero-dependency bridge locally so an AI agent can edit code, upload KTX2/textures, control the camera, and capture WebGPU screenshots from this tab.</p>
+						<div class="popover-row">
+							<input type="text" id="mcp-url" value="ws://127.0.0.1:8080/ws" aria-label="Bridge WebSocket URL" />
+							<button id="btn-mcp-connect" class="btn btn-sm btn-primary-inline">Connect</button>
+						</div>
+						<div id="mcp-status-text" class="popover-status">Disconnected</div>
+						<div class="popover-label">Start bridge:</div>
+						<pre class="popover-code">node tools/mcp-bridge.mjs --port 8080</pre>
+						<div class="popover-label">Agent MCP config:</div>
+						<pre class="popover-code">{ "url": "http://127.0.0.1:8080/mcp" }</pre>
+					</div>
+				</div>
 				<a class="link-btn" href="https://github.com/tonis2/kiln" target="_blank" rel="noreferrer">kiln</a>
 				<a class="link-btn" href="https://github.com/tonis2/wgpu.c3l" target="_blank" rel="noreferrer">wgpu.c3l</a>
 				<button id="btn-download" class="btn btn-subtle" disabled>Download .glb</button>
@@ -23,6 +42,16 @@
 
 		<main class="split-root" id="split-root">
 			<section class="pane editor-pane" id="editor-pane">
+				<div class="pane-tabs" role="tablist">
+					<button class="pane-tab active" data-tab="code" role="tab" aria-selected="true">Code</button>
+					<button class="pane-tab" data-tab="materials" role="tab" aria-selected="false">
+						Materials <span class="tab-badge" id="mat-count-badge">0</span>
+					</button>
+					<button class="pane-tab" data-tab="assets" role="tab" aria-selected="false">
+						Assets <span class="tab-badge" id="asset-count-badge">0</span>
+					</button>
+				</div>
+
 				<div class="toolbar">
 					<label class="ctrl-group">
 						<span>Preset</span>
@@ -35,9 +64,9 @@
 					<label class="ctrl-group">
 						<span>Res</span>
 						<select id="opt-bake-res">
-							<option value="128" selected>128</option>
+							<option value="128">128</option>
 							<option value="256">256</option>
-							<option value="512">512</option>
+							<option value="512" selected>512</option>
 							<option value="1024">1024</option>
 						</select>
 					</label>
@@ -56,9 +85,50 @@
 					</button>
 				</div>
 
-				<div class="editor-wrap">
-					<div class="gutter" id="gutter" aria-hidden="true"></div>
-					<textarea id="code-editor" spellcheck="false" autocomplete="off" autocapitalize="off"></textarea>
+				<div id="tab-code" class="tab-panel">
+					<div class="editor-wrap">
+						<div class="gutter" id="gutter" aria-hidden="true"></div>
+						<textarea id="code-editor" spellcheck="false" autocomplete="off" autocapitalize="off"></textarea>
+					</div>
+				</div>
+
+				<div id="tab-materials" class="tab-panel scroll-panel" hidden>
+					<div class="panel-header">
+						<span>Baked GLB Materials</span>
+						<span class="panel-hint">Click any texture thumbnail to zoom, or Shaderball to inspect in 3D</span>
+					</div>
+					<div id="materials-list" class="materials-list">
+						<div class="empty-state">Build a scene to inspect its PBR materials and textures.</div>
+					</div>
+				</div>
+
+				<div id="tab-assets" class="tab-panel scroll-panel" hidden>
+					<div class="panel-header">
+						<span>Browser VFS Assets (PNG, JPG, KTX2, .kiln)</span>
+						<div class="panel-actions">
+							<button id="btn-load-samples" class="btn btn-sm">Load Sample KTX2</button>
+							<button id="btn-clear-assets" class="btn btn-sm">Clear All</button>
+						</div>
+					</div>
+
+					<div id="vfs-dropzone" class="dropzone">
+						<div class="dropzone-text">Drop <strong>.ktx2</strong>, <strong>.png</strong>, <strong>.jpg</strong>, or <strong>.kiln</strong> files here</div>
+						<label class="btn btn-sm">
+							Choose Files
+							<input type="file" id="vfs-file-input" accept=".png,.jpg,.jpeg,.ktx2,.kiln" multiple hidden />
+						</label>
+					</div>
+
+					<div class="url-loader">
+						<input type="url" id="vfs-url-input" placeholder="https://example.com/brick.ktx2" />
+						<input type="text" id="vfs-path-input" placeholder="textures/brick.ktx2 (optional)" />
+						<button id="btn-vfs-fetch" class="btn btn-sm">Fetch</button>
+					</div>
+					<div id="vfs-feedback" class="vfs-feedback" hidden></div>
+
+					<div id="assets-list" class="assets-list">
+						<div class="empty-state">No external assets loaded. External bytes are also accessible via <code>window.kilnVfs</code>.</div>
+					</div>
 				</div>
 
 				<div class="console-bar" id="console-bar">
@@ -93,6 +163,11 @@
 					</div>
 				</div>
 
+				<div id="preview-banner" class="preview-banner" hidden>
+					<span id="preview-banner-text">Viewing Material Preview</span>
+					<button id="btn-exit-preview" class="btn btn-sm">Back to Scene</button>
+				</div>
+
 				<div class="canvas-container">
 					<canvas id="gpu-canvas"></canvas>
 					<canvas id="fallback-canvas" hidden></canvas>
@@ -120,6 +195,17 @@
 				</div>
 			</section>
 		</main>
+	</div>
+
+	<div id="tex-modal" class="tex-modal" hidden>
+		<div class="tex-modal-backdrop" id="tex-modal-backdrop"></div>
+		<div class="tex-modal-card">
+			<div class="tex-modal-header">
+				<span id="tex-modal-title">Texture</span>
+				<button id="btn-tex-modal-close" class="btn btn-sm">Close</button>
+			</div>
+			<img id="tex-modal-img" alt="Texture preview" />
+		</div>
 	</div>
 
 	<script type="module" src="./app.js"></script>

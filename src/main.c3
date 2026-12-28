@@ -129,6 +129,26 @@ fn void viewer_reset_camera() @cname("viewer_reset_camera") @wasm
 	g.cam.reset();
 }
 
+fn void viewer_set_camera(float yaw, float pitch, float dist, float tx, float ty, float tz) @cname("viewer_set_camera") @wasm
+{
+	if (!g.ready) return;
+	g.cam.yaw = yaw;
+	g.cam.pitch = math::clamp(pitch, -1.45f, 1.45f);
+	g.cam.distance = math::clamp(dist, 0.25f, 60.0f);
+	g.cam.target = { tx, ty, tz };
+}
+
+fn void viewer_get_camera(float* out6) @cname("viewer_get_camera") @wasm
+{
+	if (!g.ready || out6 == null) return;
+	out6[0] = g.cam.yaw;
+	out6[1] = g.cam.pitch;
+	out6[2] = g.cam.distance;
+	out6[3] = g.cam.target.x;
+	out6[4] = g.cam.target.y;
+	out6[5] = g.cam.target.z;
+}
+
 fn void viewer_set_shading_mode(uint mode) @cname("viewer_set_shading_mode") @wasm
 {
 	ensure_app();

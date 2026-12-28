@@ -7,7 +7,7 @@
 		"viewer": {
 			"type": "executable",
 			"sources": ["src/**"],
-			"dependencies": ["wgpu", "gltf", "image", "collision"],
+			"dependencies": ["wgpu", "gltf", "image", "collision", "ktx"],
 			"target": "wasm32",
 			"opt": "O3",
 			"debug-info": "none",

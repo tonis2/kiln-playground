@@ -1,14 +1,20 @@
 # Kiln Playground
 
-Split-screen browser playground for [Kiln](https://github.com/tonis2/kiln) procedural 3D modeling, powered by a C3 `wasm32` [WebGPU](https://github.com/tonis2/wgpu.c3l) renderer with PBR materials, punctual lighting, animations, skinning, and rigid-body physics (`collision.c3l`).
+Split-screen browser playground for [kiln](https://github.com/tonis2/kiln) and [wgpu.c3l](https://github.com/tonis2/wgpu.c3l): edit `.kiln` code on the left and inspect the baked `.glb` live in a C3 `wasm32` WebGPU viewer on the right (PBR materials, clearcoat, transmission/volume, punctual lights, animations, skinning, collider wireframes, and live rigid-body physics).
 
-## Prerequisites
+## Features
 
-- [c3c](https://github.com/c3lang/c3c) 0.8.7+
-- Python 3 (for local static serving)
-- A WebGPU-capable browser (Chrome 113+, Edge 113+, Safari 26+, or Firefox with WebGPU). Browsers without WebGPU automatically fall back to Kiln's CPU software preview and still support editing and `.glb` download.
+- **512px default PBR bake** (`128` / `256` / `512` / `1024`) with interactive `Fast` bake mode and persistent UV-space bake caching inside `kiln_wasm.wasm`.
+- **Showcase Presets**: Treasure Chest (Hero PBR + dispersive crimson ruby), Physics Contraption (static ramp, rolling brass striker, dominoes, crates & glossy clearcoat spheres), Animated Clockwork Gears, Mark V Diving Helmet, Mossy Rune Golem (SDF sculpt), and External KTX2 Material Shaderball.
+- **Material Viewer** (`Materials` tab): Parses every built `.glb` directly in JS to show swatches, metallic/roughness values, extension badges (`Clearcoat`, `Trans`, `Volume`, `Sheen`, `Emissive`), clickable texture thumbnails with zoom lightbox, and one-click **Shaderball** preview in the live WebGPU viewport.
+- **Browser VFS & KTX2 Loader** (`Assets` tab + `window.kilnVfs`): Drag/drop or fetch external `.png`, `.jpg`, `.ktx2` (including multi-layer `three.layers` UASTC+Zstd via pure-C3 RFC 8878 decompression and ETC1S/BasisLZ), and `.kiln` modules into raw-byte storage persisted in IndexedDB.
+  - Programmatic API: `await window.kilnVfs.put('textures/wall.ktx2', uint8Array)`.
+  - Bundle includes `web/samples/cobble_pbr.ktx2` (3-layer UASTC+Zstd) and `web/samples/terracotta_tile.ktx2` (ETC1S/BasisLZ).
+- **Local MCP Bridge** (`tools/mcp-bridge.mjs`): Zero-dependency Node.js bridge so a local AI agent can edit code, upload assets, inspect materials/scene info, drive the camera & physics, and capture WebGPU PNG screenshots directly from your open browser tab.
 
-## Quick Start
+## Local Build & Serve
+
+Requires `c3c` 0.8.7+ and recursive submodules:
 
 ```sh
 git clone --recursive https://github.com/tonis2/kiln-playground.git
@@ -17,22 +23,31 @@ cd kiln-playground
 ./serve.sh
 ```
 
-Then open <http://localhost:8080>.
+Or serve via the MCP bridge so an agent can connect right away:
 
-## Controls
+```sh
+node tools/mcp-bridge.mjs --port 8080 --serve
+# Open http://127.0.0.1:8080/?mcp=ws://127.0.0.1:8080/ws
+```
 
-| Input | Action |
-| --- | --- |
-| `Cmd+Enter` / `Ctrl+Enter` | Rebuild GLB from the current Kiln code |
-| `Tab` / `Shift+Tab` | Indent / outdent selection in editor |
-| Left-drag (viewport) | Orbit camera |
-| Right-drag or Shift+drag | Pan camera |
-| Mouse wheel | Zoom |
-| Double-click or `R` | Reset camera |
+## Connecting a Local AI Agent (MCP)
 
-## Architecture
+Start the bridge (works with both local dev and the live GitHub Pages site):
 
-- **`kiln/`** (submodule): compiled to freestanding `web/kiln_wasm.wasm` and executed inside a Web Worker so modeling and PBR baking never block the UI.
-- **`wgpu.c3l/`** (submodule): C3 WebGPU bindings and JS bridge (`web/webgpu.js`).
-- **`src/`**: C3 `wasm32` WebGPU viewer (`web/viewer.wasm`) reading in-memory `.glb` scenes via `gltf.c3l`, decoding embedded PNG/JPEG textures via `image.c3l`, running Y-up rigid-body physics via `collision.c3l`, and rendering PBR materials, lights, animations, and debug overlays.
-- **`web/`**: Static split-screen UI deployed to GitHub Pages via `.github/workflows/deploy.yml`.
+```sh
+node tools/mcp-bridge.mjs --port 8080
+```
+
+Click **MCP: Off** in the playground topbar and connect to `ws://127.0.0.1:8080/ws`, then point your MCP client at:
+
+```json
+{ "url": "http://127.0.0.1:8080/mcp" }
+```
+
+Available MCP tools: `get_code`, `set_code`, `rebuild`, `get_scene_info`, `put_asset`, `remove_asset`, `set_view`, and `capture_screenshot`.
+
+Pass `--stdio` instead of HTTP MCP if your client spawns stdio servers (`--ws` stays listening on `127.0.0.1:<port>`).
+
+## Deployment
+
+GitHub Actions (`.github/workflows/deploy.yml`) builds `kiln_wasm.wasm` and `viewer.wasm` and publishes `./web` to GitHub Pages.

@@ -102,6 +102,17 @@ fn void PhysicsState.build_from_scene(&self, Scene* scene, bool force_dynamic)
 
 	if (scene.colliders.len() > 0)
 	{
+		bool any_explicit_physics = false;
+		foreach (&col : scene.colliders)
+		{
+			if (col.force_static || col.has_motion || col.is_kinematic)
+			{
+				any_explicit_physics = true;
+				break;
+			}
+		}
+
+		sz dyn_lift_idx = 0;
 		foreach (idx, &col : scene.colliders)
 		{
 			if (col.is_trigger) continue;
@@ -111,13 +122,35 @@ fn void PhysicsState.build_from_scene(&self, Scene* scene, bool force_dynamic)
 
 			float[<3>] pos = mat4_mul_point(node.world_mat, col.local_offset);
 			float[<4>] rot = quat_normalize(node.base_r);
-			float[<3>] scl = node.base_s;
-			if (math::abs(scl.x) < 1e-4f) scl.x = 1.0f;
-			if (math::abs(scl.y) < 1e-4f) scl.y = 1.0f;
-			if (math::abs(scl.z) < 1e-4f) scl.z = 1.0f;
+
+			bool keep_static = col.force_static || col.is_kinematic;
+			// Fallback heuristic: keep a wide floor-resting base plinth static when nothing is annotated.
+			if (force_dynamic && !any_explicit_physics && !keep_static && col.shape == BOX)
+			{
+				float bottom_y = pos.y - col.size.y * 0.5f;
+				float top_y = pos.y + col.size.y * 0.5f;
+				float min_fp = math::min(col.size.x, col.size.z);
+				if (math::abs(bottom_y - scene.floor_y) <= 0.06f && min_fp >= 2.5f * col.size.y)
+				{
+					foreach (other_i, &other : scene.colliders)
+					{
+						if (other_i == idx || other.is_trigger || other.physics_node_idx >= scene.nodes.len()) continue;
+						float[<3>] opos = mat4_mul_point(scene.nodes[other.physics_node_idx].world_mat, other.local_offset);
+						if (opos.y > top_y - 0.05f)
+						{
+							keep_static = true;
+							break;
+						}
+					}
+				}
+			}
 
 			float mass = 0.0f;
-			if (col.has_motion && !col.is_kinematic && col.mass > 0.0f)
+			if (keep_static)
+			{
+				mass = 0.0f;
+			}
+			else if (col.has_motion && col.mass > 0.0f)
 			{
 				mass = col.mass;
 			}
@@ -126,10 +159,32 @@ fn void PhysicsState.build_from_scene(&self, Scene* scene, bool force_dynamic)
 				mass = 1.0f;
 			}
 
-			if (force_dynamic && mass > 0.0f)
+			bool is_static = mass <= 0.0f;
+			if (force_dynamic && !is_static)
 			{
-				float lift = 0.9f + (float)idx * 0.28f;
+				float lift = 0.9f + (float)dyn_lift_idx * 0.28f;
 				pos.y += lift;
+				dyn_lift_idx++;
+			}
+
+			float rest = col.has_custom_restitution ? col.restitution : 0.32f;
+			float fric_s = col.has_custom_friction ? col.friction : 0.55f;
+			float fric_d = col.has_custom_friction ? col.friction * 0.8f : 0.42f;
+
+			float[<3>] init_lin = { 0, 0, 0 };
+			float[<3>] init_ang = { 0, 0, 0 };
+			if (!is_static)
+			{
+				if (force_dynamic)
+				{
+					init_lin = { ((float)(dyn_lift_idx % 3) - 1.0f) * 0.14f, 0.0f, ((float)(dyn_lift_idx % 2) - 0.5f) * 0.10f };
+					init_ang = { 0.35f + (float)(dyn_lift_idx % 3) * 0.22f, 0.2f, -0.3f };
+				}
+				else
+				{
+					init_lin = col.init_vel;
+					init_ang = col.init_ang_vel;
+				}
 			}
 
 			collision::CollisionShape sh = self.alloc_shape(col.shape, col.size, col.radius, col.height);
@@ -143,13 +198,14 @@ fn void PhysicsState.build_from_scene(&self, Scene* scene, bool force_dynamic)
 					.shape = sh,
 				},
 				.mass = mass,
+				.is_static = is_static,
 				.gravity_factor = 1.0f,
-				.can_sleep = true,
-				.linear_dampening = col.linear_dampening > 0.0f ? col.linear_dampening : 0.92f,
-				.angular_dampening = col.angular_dampening > 0.0f ? col.angular_dampening : 0.9f,
-				.linear_velocity = force_dynamic ? (float[<3>]){ ((float)(idx % 3) - 1.0f) * 0.15f, 0.0f, ((float)(idx % 2) - 0.5f) * 0.12f } : col.init_vel,
-				.angular_velocity = force_dynamic ? (float[<3>]){ 0.35f + (float)(idx % 3) * 0.22f, 0.2f, -0.3f } : col.init_ang_vel,
-				.material = { .static_friction = 0.6f, .dynamic_friction = 0.45f, .restitution = 0.32f },
+				.can_sleep = !force_dynamic || is_static,
+				.linear_dampening = col.linear_dampening > 0.0f ? col.linear_dampening : 0.96f,
+				.angular_dampening = col.angular_dampening > 0.0f ? col.angular_dampening : 0.94f,
+				.linear_velocity = init_lin,
+				.angular_velocity = init_ang,
+				.material = { .static_friction = fric_s, .dynamic_friction = fric_d, .restitution = rest },
 			};
 			if (catch self.world.add_body(rb)) continue;
 
@@ -161,7 +217,7 @@ fn void PhysicsState.build_from_scene(&self, Scene* scene, bool force_dynamic)
 				.size = col.size,
 				.radius = col.radius,
 				.height = col.height,
-				.is_static = mass <= 0.0f,
+				.is_static = is_static,
 				.is_trigger = false,
 			});
 		}

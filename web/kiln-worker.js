@@ -29,11 +29,66 @@ function readBytes(ptrFn, lenFn) {
 	return new Uint8Array(wasm.memory.buffer, ptrFn(), len).slice();
 }
 
+function vfsPutOne(w, path, bytes) {
+	const pathBytes = enc.encode(path ?? '');
+	const dataBytes = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes ?? []);
+	const pPtr = w.kiln_alloc(pathBytes.length);
+	const dPtr = dataBytes.length > 0 ? w.kiln_alloc(dataBytes.length) : 0;
+	try {
+		if (pathBytes.length > 0) new Uint8Array(w.memory.buffer, pPtr, pathBytes.length).set(pathBytes);
+		if (dataBytes.length > 0) new Uint8Array(w.memory.buffer, dPtr, dataBytes.length).set(dataBytes);
+		return w.kiln_vfs_put(pPtr, pathBytes.length, dPtr, dataBytes.length);
+	} finally {
+		if (pPtr) w.kiln_free(pPtr);
+		if (dPtr) w.kiln_free(dPtr);
+	}
+}
+
+function vfsRemoveOne(w, path) {
+	const pathBytes = enc.encode(path ?? '');
+	const pPtr = w.kiln_alloc(pathBytes.length);
+	try {
+		if (pathBytes.length > 0) new Uint8Array(w.memory.buffer, pPtr, pathBytes.length).set(pathBytes);
+		return w.kiln_vfs_remove(pPtr, pathBytes.length);
+	} finally {
+		if (pPtr) w.kiln_free(pPtr);
+	}
+}
+
 self.onmessage = async ({ data }) => {
 	const id = data?.id ?? 0;
 	const t0 = performance.now();
 	try {
 		const w = await ensureInit();
+
+		if (data.type === 'vfs_put') {
+			const rc = vfsPutOne(w, data.path, data.bytes);
+			w.kiln_clear_cache?.();
+			self.postMessage({ id, ok: rc === 0, count: w.kiln_vfs_count?.() ?? 0 });
+			return;
+		}
+		if (data.type === 'vfs_remove') {
+			const rc = vfsRemoveOne(w, data.path);
+			w.kiln_clear_cache?.();
+			self.postMessage({ id, ok: rc === 0, count: w.kiln_vfs_count?.() ?? 0 });
+			return;
+		}
+		if (data.type === 'vfs_clear') {
+			w.kiln_vfs_clear?.();
+			w.kiln_clear_cache?.();
+			self.postMessage({ id, ok: true, count: 0 });
+			return;
+		}
+		if (data.type === 'vfs_sync') {
+			w.kiln_vfs_clear?.();
+			for (const f of data.files || []) {
+				vfsPutOne(w, f.path, f.bytes);
+			}
+			w.kiln_clear_cache?.();
+			self.postMessage({ id, ok: true, count: w.kiln_vfs_count?.() ?? 0 });
+			return;
+		}
+
 		const srcBytes = enc.encode(data.source ?? '');
 		const ptr = w.kiln_alloc(srcBytes.length);
 		if (srcBytes.length > 0 && ptr === 0) {
@@ -53,11 +108,11 @@ self.onmessage = async ({ data }) => {
 					data.height ?? 512,
 					data.viewOrd ?? 1,
 					data.channelOrd ?? 0,
-					data.bakeRes ?? 256,
+					data.bakeRes ?? 512,
 					data.flags ?? 0
 				);
 			} else {
-				rc = w.kiln_eval_glb(ptr, srcBytes.length, data.bakeRes ?? 256, data.flags ?? 0);
+				rc = w.kiln_eval_glb(ptr, srcBytes.length, data.bakeRes ?? 512, data.flags ?? 0);
 			}
 
 			const elapsedMs = performance.now() - t0;

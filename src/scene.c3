@@ -1,10 +1,16 @@
 module viewer;
 
 import std::collections::list;
+import std::collections::object;
 import std::core::mem;
+import std::encoding::json;
 import std::math;
 import gltf;
 import image;
+import ktx::basis;
+import ktx::codec;
+import ktx::container;
+import ktx::util;
 
 excuse SCENE_LOAD_FAILED;
 
@@ -396,6 +402,11 @@ struct SceneCollider
 	bool is_trigger;
 	bool has_motion;
 	bool is_kinematic;
+	bool force_static;
+	bool has_custom_restitution;
+	float restitution;
+	bool has_custom_friction;
+	float friction;
 	float mass;
 	float linear_dampening;
 	float angular_dampening;
@@ -643,6 +654,115 @@ fn bool mat4_is_non_identity(Matrix4f mat) @local
 	return false;
 }
 
+fn bool try_decode_ktx2_rgba(char[] bytes, Allocator allocator, uint* out_w, uint* out_h, char[]* out_rgba) @local
+{
+	if (bytes.len < ktx::container::HEADER_SIZE || bytes[:12] != ktx::container::IDENTIFIER[..]) return false;
+	uint vk_fmt = ktx::util::rd32(bytes, 12);
+	if (vk_fmt == 0)
+	{
+		ktx::basis::Transcoded? tr = ktx::basis::transcode(allocator, bytes, 0, 0, 0, ktx::basis::TF_RGBA32, 1);
+		if (catch tr) return false;
+		if (tr.width == 0 || tr.height == 0 || tr.data.len < (sz)tr.width * (sz)tr.height * 4)
+		{
+			if (tr.data.len > 0) alloc::free(allocator, tr.data);
+			return false;
+		}
+		*out_w = tr.width;
+		*out_h = tr.height;
+		*out_rgba = tr.data;
+		return true;
+	}
+	bool ok = false;
+	@pool()
+	{
+		ktx::container::Texture? tex = ktx::container::read(tmem, bytes);
+		if (catch tex) return false;
+		char[]? img_bytes = tex.image(0, 0, 0);
+		if (catch img_bytes) return false;
+		uint w = tex.level_width(0);
+		uint h = tex.level_height(0);
+		char[]? dec = ktx::codec::decode_image(allocator, tex.vk_format, img_bytes, w, h);
+		if (catch dec) return false;
+		if (w == 0 || h == 0 || dec.len < (sz)w * (sz)h * 4)
+		{
+			if (dec.len > 0) alloc::free(allocator, dec);
+			return false;
+		}
+		*out_w = w;
+		*out_h = h;
+		*out_rgba = dec;
+		ok = true;
+	};
+	return ok;
+}
+
+fn void parse_node_physics_extras(String extras_json, SceneCollider* sc) @local
+{
+	if (extras_json.len == 0) return;
+	@pool()
+	{
+		Object*? obj = json::tparse(extras_json);
+		if (catch obj) return;
+		if (!obj.is_map()) return;
+
+		if (try mode = obj.get_string("physics"))
+		{
+			if (mode == "static")
+			{
+				sc.force_static = true;
+				sc.has_motion = false;
+				sc.mass = 0.0f;
+			}
+			else if (mode == "dynamic")
+			{
+				sc.force_static = false;
+				sc.has_motion = true;
+				if (sc.mass <= 0.0f) sc.mass = 1.0f;
+			}
+			else if (mode == "kinematic")
+			{
+				sc.is_kinematic = true;
+				sc.has_motion = true;
+				sc.mass = 0.0f;
+			}
+		}
+
+		if (try m = obj.get_float("mass"))
+		{
+			if (m <= 0.0)
+			{
+				sc.force_static = true;
+				sc.has_motion = false;
+				sc.mass = 0.0f;
+			}
+			else
+			{
+				sc.force_static = false;
+				sc.has_motion = true;
+				sc.mass = (float)m;
+			}
+		}
+
+		if (try r = obj.get_float("restitution"))
+		{
+			sc.has_custom_restitution = true;
+			sc.restitution = (float)math::clamp(r, 0.0, 1.0);
+		}
+		if (try f = obj.get_float("friction"))
+		{
+			sc.has_custom_friction = true;
+			sc.friction = (float)math::clamp(f, 0.0, 2.0);
+		}
+
+		if (try vx = obj.get_float("vx")) sc.init_vel.x = (float)vx;
+		if (try vy = obj.get_float("vy")) sc.init_vel.y = (float)vy;
+		if (try vz = obj.get_float("vz")) sc.init_vel.z = (float)vz;
+		if (try avx = obj.get_float("avx")) sc.init_ang_vel.x = (float)avx;
+		if (try avy = obj.get_float("avy")) sc.init_ang_vel.y = (float)avy;
+		if (try avz = obj.get_float("avz")) sc.init_ang_vel.z = (float)avz;
+	};
+}
+
 // ----------------------------------------------------------------
 // Load GLB bytes into Scene
 // ----------------------------------------------------------------
@@ -682,6 +802,21 @@ fn void? Scene.load_glb(&self, char[] glb_bytes) => @pool()
 		defer if (loaded_img) stream.unload_image((uint)i);
 		if (bytes.len < 8) continue;
 
+		uint tex_w = 0;
+		uint tex_h = 0;
+		char[] rgba;
+		if (try_decode_ktx2_rgba(bytes, self.allocator, &tex_w, &tex_h, &rgba))
+		{
+			int tex_idx = (int)self.textures.len();
+			self.textures.push({
+				.width = tex_w,
+				.height = tex_h,
+				.rgba = rgba,
+			});
+			img_remap[i] = tex_idx;
+			continue;
+		}
+
 		image::Image? decoded;
 		bool is_png = bytes[0] == 0x89 && bytes[1] == 'P' && bytes[2] == 'N' && bytes[3] == 'G';
 		bool is_jpg = bytes[0] == 0xFF && bytes[1] == 0xD8;
@@ -699,7 +834,6 @@ fn void? Scene.load_glb(&self, char[] glb_bytes) => @pool()
 		}
 		if (catch decoded) continue;
 
-		char[] rgba;
 		sz expected_len = (sz)decoded.width * (sz)decoded.height * 4;
 		if (decoded.format == RGBA && decoded.bit_depth == 8 && decoded.pixels.len >= expected_len)
 		{
@@ -1250,6 +1384,9 @@ fn void? Scene.load_glb(&self, char[] glb_bytes) => @pool()
 			sc.init_vel = { mot.linear_velocity.x, mot.linear_velocity.y, mot.linear_velocity.z };
 			sc.init_ang_vel = { mot.angular_velocity.x, mot.angular_velocity.y, mot.angular_velocity.z };
 		}
+
+		parse_node_physics_extras(gn.extras_json, &sc);
+		if (phys_node != ni) parse_node_physics_extras(g.nodes[phys_node].extras_json, &sc);
 
 		self.colliders.push(sc);
 	}

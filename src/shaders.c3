@@ -245,7 +245,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0)
         let g = geometry_smith(n_dot_v, n_dot_l, roughness);
         let f = fresnel_schlick(h_dot_v, f0);
         let spec = (ndf * g * f) / max(4.0 * n_dot_v * n_dot_l, 0.0001);
-        let kd = (vec3<f32>(1.0) - f) * (1.0 - metallic) * (1.0 - transmission * 0.65);
+        let kd = (vec3<f32>(1.0) - f) * (1.0 - metallic) * (1.0 - transmission);
         var contrib = (kd * base_lin / PI + spec) * radiance * n_dot_l;
 
         if (clearcoat > 0.001) {
@@ -261,28 +261,38 @@ fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0)
             contrib = contrib + sheen_color * rim * radiance * n_dot_l * 0.35;
         }
 
+        if (transmission > 0.001) {
+            let vol_tint = obj.pad0.rgb;
+            let scatter = pow(max(dot(-l, v), 0.0), 3.0) * 0.45 + 0.15 * max(dot(-n, l), 0.0);
+            lo = lo + base_lin * vol_tint * radiance * scatter * transmission;
+        }
+
         lo = lo + contrib;
     }
 
     let env_strength = scene.env_params.x;
     let r = reflect(-v, n);
     let f_env = fresnel_schlick(n_dot_v, f0);
-    let kd_env = (vec3<f32>(1.0) - f_env) * (1.0 - metallic) * (1.0 - transmission * 0.6);
+    let kd_env = (vec3<f32>(1.0) - f_env) * (1.0 - metallic) * (1.0 - transmission);
     let diff_ibl = eval_studio_env(n, 1.0) * base_lin * kd_env;
-    let spec_ibl = eval_studio_env(r, roughness) * f_env * (1.0 - roughness * 0.45);
+    let spec_ibl = eval_studio_env(r, roughness) * f_env * (1.0 - roughness * 0.45) * mix(1.0, 0.55, transmission);
     var ambient = (diff_ibl + spec_ibl) * ao * env_strength;
 
     if (clearcoat > 0.001) {
         let cc_f_env = fresnel_schlick(n_dot_v, vec3<f32>(0.04));
-        ambient = ambient + eval_studio_env(r, cc_rough) * cc_f_env * clearcoat * env_strength * ao;
+        ambient = ambient * (1.0 - clearcoat * cc_f_env) + eval_studio_env(r, cc_rough) * cc_f_env * clearcoat * env_strength * ao;
     }
 
     if (transmission > 0.001) {
         let fres = fresnel_schlick(n_dot_v, vec3<f32>(f0_dielectric_val)).x;
         let vol_tint = obj.pad0.rgb;
-        let trans_tint = eval_studio_env(refract(-v, n, 1.0 / ior), roughness * 0.35) * base_lin * vol_tint;
-        lo = lo + trans_tint * transmission * 0.70 * env_strength;
-        alpha = clamp(mix(alpha, max(0.18, fres * 0.92 + 0.14), transmission), 0.12, 1.0);
+        let tint_lum = dot(vol_tint, vec3<f32>(0.2126, 0.7152, 0.0722));
+        let refr_env = eval_studio_env(refract(-v, n, 1.0 / ior), roughness * 0.35);
+        let deep_tint = mix(base_lin * vol_tint, vol_tint * vol_tint, 0.55 * (1.0 - tint_lum));
+        let trans_col = refr_env * deep_tint * mix(0.85, 1.25, 1.0 - tint_lum);
+        lo = lo + trans_col * transmission * env_strength;
+        let vol_alpha = clamp(fres * 0.85 + (1.0 - tint_lum) * 0.78 + 0.16, 0.18, 0.96);
+        alpha = mix(alpha, vol_alpha, transmission);
     }
 
     let color_lin = (ambient + lo + emissive) * scene.camera_pos.w;
