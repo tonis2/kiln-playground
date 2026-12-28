@@ -330,7 +330,7 @@ func TestMCPLifecycleAndIsolation(t *testing.T) {
 	if err := json.Unmarshal(data, &initResp); err != nil {
 		t.Fatalf("unmarshal initialize: %v", err)
 	}
-	if initResp.Result.ProtocolVersion != "2025-06-18" || !strings.Contains(initResp.Result.Instructions, "get_docs") {
+	if initResp.Result.ProtocolVersion != "2025-06-18" || !strings.Contains(initResp.Result.Instructions, "get_docs") || !strings.Contains(initResp.Result.Instructions, "tileable=true") || !strings.Contains(initResp.Result.Instructions, "quad") {
 		t.Fatalf("unexpected initialize result: %+v", initResp.Result)
 	}
 	if _, ok := initResp.Result.Capabilities["resources"]; !ok {
@@ -346,7 +346,7 @@ func TestMCPLifecycleAndIsolation(t *testing.T) {
 		t.Fatalf("expected 202 for notification, got %d", resp.StatusCode)
 	}
 
-	// tools/list -> 13 tools
+	// tools/list -> 12 tools
 	resp, data = postMCP(t, srv.URL+"/mcp/"+tokA, map[string]any{
 		"jsonrpc": "2.0",
 		"id":      2,
@@ -363,8 +363,22 @@ func TestMCPLifecycleAndIsolation(t *testing.T) {
 	if err := json.Unmarshal(data, &listResp); err != nil {
 		t.Fatalf("unmarshal tools/list: %v", err)
 	}
-	if len(listResp.Result.Tools) != 13 {
-		t.Fatalf("expected 13 tools, got %d", len(listResp.Result.Tools))
+	if len(listResp.Result.Tools) != 12 {
+		t.Fatalf("expected 12 tools, got %d", len(listResp.Result.Tools))
+	}
+	foundShot := false
+	for _, tool := range listResp.Result.Tools {
+		if tool.Name != "capture_screenshot" {
+			continue
+		}
+		foundShot = true
+		rawSchema, _ := json.Marshal(tool.InputSchema)
+		if !strings.Contains(string(rawSchema), `"quad"`) || !strings.Contains(string(rawSchema), `"max_width"`) {
+			t.Fatalf("capture_screenshot schema missing quad/max_width: %s", rawSchema)
+		}
+	}
+	if !foundShot {
+		t.Fatalf("capture_screenshot tool missing")
 	}
 
 	// tools/call get_code on A and B (isolation)
@@ -579,7 +593,7 @@ func TestResourcesAndEnhancedToolResults(t *testing.T) {
 		}
 	}()
 
-	// resources/list -> 33 resources
+	// resources/list -> 34 resources
 	resp, data := postMCP(t, srv.URL+"/mcp/"+tok, map[string]any{
 		"jsonrpc": "2.0",
 		"id":      1,
@@ -596,8 +610,8 @@ func TestResourcesAndEnhancedToolResults(t *testing.T) {
 	if err := json.Unmarshal(data, &resList); err != nil {
 		t.Fatalf("unmarshal resources/list: %v", err)
 	}
-	if len(resList.Result.Resources) != 33 {
-		t.Fatalf("expected 33 resources, got %d", len(resList.Result.Resources))
+	if len(resList.Result.Resources) != 34 {
+		t.Fatalf("expected 34 resources, got %d", len(resList.Result.Resources))
 	}
 
 	// Invalid resource URI -> -32602

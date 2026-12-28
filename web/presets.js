@@ -937,4 +937,143 @@ sun  = dir_light(color="#fff4e6", intensity=3.2, dir=(-0.55, -0.82, -0.45))
 fill = point_light(color="#8cbaff", intensity=9.5, range=8.0, pos=(1.8, 1.8, 1.6))
 `,
 	},
+	{
+		id: 'patrol_cruiser',
+		name: 'Patrol Cruiser (Vehicle Reference)',
+		requiresSamples: false,
+		source: `# Patrol Cruiser — Hard-Surface Vehicle Reference
+# Demonstrates:
+#   - Multi-station loft(..., axis=z) body + wheel-well CSG cutouts
+#   - extrude2d(..., axis=x) fender flares using 2D (z, y) coordinates
+#   - Reusable _wheel prototype + instances() sharing VBs & baked textures
+#   - tileable=true on shared procedural materials (1 bake per material)
+#   - surface_hit() to seat headlights/taillights/lightbar flush on curved body
+#   - decal_proj() for crisp door livery stripes with zero z-fighting
+#   - ACES-safe emissive_strength (2.6..3.2) + punctual siren lights on studio rig
+
+_wheel_r = 0.34
+_wheel_y = _wheel_r
+_front_z = 1.28
+_rear_z  = -1.24
+_track_x = 0.86
+
+# --- Shared Materials (tileable=true bakes once for the whole scene) ---
+material paint_black  = pbr("#151920", rough=0.18, metal=0.22, clearcoat=1.0, clearcoat_rough=0.06, tileable=true)
+material door_livery  = pbr("#e7edf3", rough=0.22, metal=0.05, clearcoat=1.0, clearcoat_rough=0.08)
+  | decal_proj(sd_box(w=0.98, h=0.20), pos=(0.91, 0.56, -0.02), dir=(1, 0, 0), size=(1.55, 0.24), mirror_x=true, color="#1a4aa8", rough=0.20)
+  | decal_proj(sd_box(w=0.98, h=0.05), pos=(0.91, 0.68, -0.02), dir=(1, 0, 0), size=(1.55, 0.08), mirror_x=true, color="#d9a426", rough=0.25, metal=0.6)
+material glass_dark   = pbr("#182230", rough=0.06, metal=0.12, clearcoat=1.0, clearcoat_rough=0.02, tileable=true)
+material rubber_tire  = preset("rubber_tire", scale=2.0, tileable=true)
+material alloy_rim    = preset("anodized_aluminum", color="#c6cdd6", wear=0.22, tileable=true)
+material dark_trim    = pbr("#1f2329", rough=0.72, metal=0.08, tileable=true)
+material chrome       = pbr("#dde4ec", rough=0.14, metal=0.96, tileable=true)
+material led_head     = pbr("#fff7e8", rough=0.10, emissive="#fff3d6", emissive_strength=2.8, tileable=true)
+material led_tail     = pbr("#cc1010", rough=0.12, emissive="#ff1a1a", emissive_strength=2.6, tileable=true)
+material led_red      = pbr("#d91414", rough=0.10, emissive="#ff1616", emissive_strength=3.0, tileable=true)
+material led_blue     = pbr("#0033ff", rough=0.10, emissive="#0000ff", emissive_strength=2.2, tileable=true)
+
+# --- 1. Sculpted Multi-Station Loft Body ---
+def body_ring(x_bot, x_mid, x_sh, y_bot, y_mid, y_top) = [
+  (-x_bot, y_bot), ( x_bot, y_bot),
+  ( x_mid, y_mid), ( x_sh,  y_top),
+  ( 0.0,   y_top + 0.03),
+  (-x_sh,  y_top), (-x_mid, y_mid)
+]
+
+_lower_raw = loft([
+  (-2.12, body_ring(0.76, 0.85, 0.82, 0.28, 0.56, 0.88)),
+  (-1.82, body_ring(0.84, 0.92, 0.88, 0.24, 0.60, 0.96)),
+  (-1.24, body_ring(0.86, 0.93, 0.89, 0.24, 0.62, 0.98)),
+  ( 0.00, body_ring(0.86, 0.92, 0.88, 0.24, 0.61, 0.95)),
+  ( 0.92, body_ring(0.86, 0.93, 0.89, 0.24, 0.60, 0.92)),
+  ( 1.28, body_ring(0.86, 0.94, 0.89, 0.24, 0.58, 0.88)),
+  ( 1.88, body_ring(0.80, 0.88, 0.82, 0.26, 0.54, 0.78)),
+  ( 2.12, body_ring(0.70, 0.78, 0.72, 0.30, 0.50, 0.70))
+], axis=z, align=false)
+
+_well_cut = cyl(0.39, 0.54, segs=24, axis=x)
+_lower_body = _lower_raw
+  | cut(_well_cut, at=( _track_x, _wheel_y, _front_z))
+  | cut(_well_cut, at=(-_track_x, _wheel_y, _front_z))
+  | cut(_well_cut, at=( _track_x, _wheel_y, _rear_z))
+  | cut(_well_cut, at=(-_track_x, _wheel_y, _rear_z))
+  | smooth(angle=38)
+  | mat(paint_black)
+  | mat(
+      door_livery,
+      faces=by_box((-1.0, 0.28, -0.78), (1.0, 0.98, 0.78))
+        & (by_normal((1, 0, 0), angle=45) + by_normal((-1, 0, 0), angle=45))
+    )
+
+# Side-profile fender flares extruded along X: 2D points are (z, y)!
+def arch_flare(z_c, r_in, r_out, x0, x1) {
+  outer = [(z_c + cosd(a) * r_out, max(0.24, _wheel_y + sind(a) * r_out)) for a in linspace(0, 180, 18)]
+  inner = [(z_c + cosd(a) * r_in,  max(0.24, _wheel_y + sind(a) * r_in))  for a in linspace(180, 0, 18)]
+  extrude2d(outer + inner, x0, x1, axis=x) | smooth(angle=40) | mat(dark_trim)
+}
+_flares = merge(
+  arch_flare(_front_z, 0.394, 0.430, 0.820, 0.955) | mirror(axis=x, keep=true),
+  arch_flare(_rear_z,  0.394, 0.430, 0.820, 0.955) | mirror(axis=x, keep=true)
+)
+
+# Cabin greenhouse
+_cabin = loft([
+  (-1.30, [(-0.78, 0.92), (0.78, 0.92), (0.68, 1.38), (0.0, 1.41), (-0.68, 1.38)]),
+  (-0.55, [(-0.80, 0.92), (0.80, 0.92), (0.69, 1.43), (0.0, 1.46), (-0.69, 1.43)]),
+  ( 0.25, [(-0.80, 0.91), (0.80, 0.91), (0.69, 1.43), (0.0, 1.46), (-0.69, 1.43)]),
+  ( 0.90, [(-0.79, 0.89), (0.79, 0.89), (0.70, 1.00), (0.0, 1.03), (-0.70, 1.00)])
+], axis=z, align=false)
+  | smooth(angle=35)
+  | mat(glass_dark)
+  | mat(paint_black, faces=top)
+
+# Underbody floorpan & axles bridging directly to wheel hubs
+_axles = merge(
+  box(1.10, 0.06, 3.20) | move(0, 0.23, 0.02),
+  cyl(0.036, _track_x * 2.0 - 0.12, segs=12, axis=x) | move(0, _wheel_y, _front_z),
+  cyl(0.036, _track_x * 2.0 - 0.12, segs=12, axis=x) | move(0, _wheel_y, _rear_z)
+) | mat(dark_trim)
+
+# --- 2. Surface-Conforming Fixtures via surface_hit() ---
+_hl_hit = surface_hit(_lower_body, (0.58, 0.56, 3.0), dir=(0, 0, -1), offset=0.012)
+_tl_hit = surface_hit(_lower_body, (0.58, 0.66, -3.0), dir=(0, 0, 1), offset=0.012)
+_gr_hit = surface_hit(_lower_body, (0.0,  0.50, 3.0), dir=(0, 0, -1), offset=0.010)
+_lb_hit = surface_hit(_cabin,      (0.0,  2.2, -0.15), dir=(0, -1, 0), offset=0.0)
+
+_fixtures = merge(
+  box(0.28, 0.10, 0.04) | bevel(all, 0.008) | move(_hl_hit.pos[0], _hl_hit.pos[1], _hl_hit.pos[2]) | mat(led_head) | mirror(axis=x, keep=true),
+  box(0.32, 0.10, 0.04) | bevel(all, 0.008) | move(_tl_hit.pos[0], _tl_hit.pos[1], _tl_hit.pos[2]) | mat(led_tail) | mirror(axis=x, keep=true),
+  box(0.68, 0.16, 0.05) | bevel(all, 0.010) | move(_gr_hit.pos[0], _gr_hit.pos[1], _gr_hit.pos[2]) | mat(dark_trim),
+  box(0.14, 0.03, 0.03) | move(0.0, _gr_hit.pos[1] + 0.02, _gr_hit.pos[2] + 0.025) | mat(chrome)
+)
+
+# Roof lightbar seated cleanly via surface_hit() (no manual roof height guess)
+lightbar = merge(
+  box(1.16, 0.04, 0.22) | bevel(all, 0.008) | move(0, 0.02, 0) | mat(dark_trim),
+  box(0.46, 0.075, 0.17) | bevel(all, 0.012) | move(-0.30, 0.075, 0) | mat(led_red),
+  box(0.46, 0.075, 0.17) | bevel(all, 0.012) | move( 0.30, 0.075, 0) | mat(led_blue),
+  box(0.14, 0.078, 0.18) | bevel(all, 0.010) | move( 0.00, 0.076, 0) | mat(chrome)
+) | move(0, _lb_hit.pos[1] + 0.0005, _lb_hit.pos[2])
+
+chassis = merge(_lower_body, _flares, _cabin, _axles, _fixtures)
+
+# --- 3. Instanced Wheels (1 prototype mesh + 1 baked texture set) ---
+_wheel = merge(
+  cyl(_wheel_r, 0.22, segs=24, axis=x) | bevel(all, 0.024, segs=2) | mat(rubber_tire),
+  cyl(0.21, 0.235, segs=18, axis=x) | mat(alloy_rim),
+  cyl(0.07, 0.252, segs=12, axis=x) | mat(chrome)
+) | ground(y=0)
+
+wheels = _wheel | instances([
+  { pos: ( _track_x, 0,  _front_z), rot: (0,   0, 0) },
+  { pos: (-_track_x, 0,  _front_z), rot: (0, 180, 0) },
+  { pos: ( _track_x, 0,  _rear_z),  rot: (0,   0, 0) },
+  { pos: (-_track_x, 0,  _rear_z),  rot: (0, 180, 0) }
+])
+
+# Punctual siren accent lights layer directly onto default studio lighting (no dir_light needed)
+siren_r = point_light(color="#ff2b2b", intensity=1.4, range=3.5, pos=(-0.40, _lb_hit.pos[1] + 0.16, _lb_hit.pos[2]))
+siren_b = point_light(color="#2b84ff", intensity=1.4, range=3.5, pos=( 0.40, _lb_hit.pos[1] + 0.16, _lb_hit.pos[2]))
+`,
+	},
 ];

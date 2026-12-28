@@ -294,8 +294,8 @@ const pendingScreenshots = [];
 
 const flagState = {
 	grid: true,
-	colliders: true,
-	lights: true,
+	colliders: false,
+	lights: false,
 	wireframe: false,
 	studio: true,
 };
@@ -893,14 +893,43 @@ async function initWebGPU() {
 	return true;
 }
 
-function captureCanvasNow() {
-	const canvas = viewerReady ? els.gpuCanvas : els.fallbackCanvas;
-	const dataUrl = canvas.toDataURL('image/png');
+function normalizeMaxWidth(raw, defaultWidth) {
+	if (raw === 0 || raw === '0') return 0;
+	if (raw == null || !Number.isFinite(Number(raw))) return defaultWidth;
+	return Math.max(256, Math.min(2048, Math.round(Number(raw))));
+}
+
+function encodeCanvasPng(sourceCanvas, maxWidth = 0) {
+	let target = sourceCanvas;
+	let outW = sourceCanvas.width;
+	let outH = sourceCanvas.height;
+	if (maxWidth > 0 && outW > maxWidth) {
+		const scale = maxWidth / outW;
+		outW = Math.max(1, Math.round(outW * scale));
+		outH = Math.max(1, Math.round(outH * scale));
+		const off = document.createElement('canvas');
+		off.width = outW;
+		off.height = outH;
+		const ctx = off.getContext('2d');
+		ctx.imageSmoothingEnabled = true;
+		ctx.imageSmoothingQuality = 'high';
+		ctx.drawImage(sourceCanvas, 0, 0, outW, outH);
+		target = off;
+	}
+	const dataUrl = target.toDataURL('image/png');
 	const prefix = 'data:image/png;base64,';
 	return {
 		pngBase64: dataUrl.startsWith(prefix) ? dataUrl.slice(prefix.length) : dataUrl,
-		width: canvas.width,
-		height: canvas.height,
+		width: outW,
+		height: outH,
+	};
+}
+
+function captureCanvasNow(maxWidth = 1024) {
+	const canvas = viewerReady ? els.gpuCanvas : els.fallbackCanvas;
+	const encoded = encodeCanvasPng(canvas, maxWidth);
+	return {
+		...encoded,
 		mode: viewerReady ? 'webgpu' : 'cpu-fallback',
 	};
 }
@@ -935,11 +964,11 @@ function renderTick(now) {
 	viewer.viewer_render_frame(dt);
 
 	while (pendingScreenshots.length > 0) {
-		const resolve = pendingScreenshots.shift();
+		const cb = pendingScreenshots.shift();
 		try {
-			resolve(captureCanvasNow());
+			cb();
 		} catch (err) {
-			resolve({ error: err?.message ?? String(err) });
+			console.error('Screenshot callback error:', err);
 		}
 	}
 
@@ -948,23 +977,136 @@ function renderTick(now) {
 	}
 }
 
-function requestScreenshot() {
-	if (!viewerReady) return Promise.resolve(captureCanvasNow());
+function runAfterRenderFrame(fn) {
+	if (!viewerReady) {
+		return Promise.resolve().then(fn);
+	}
 	if (document.hidden) {
 		try {
 			viewer.viewer_render_frame(0);
-			return Promise.resolve(captureCanvasNow());
+			return Promise.resolve(fn());
 		} catch (err) {
 			return Promise.reject(err);
 		}
 	}
 	return new Promise((resolve, reject) => {
-		pendingScreenshots.push((res) => {
-			if (res?.error) reject(new Error(res.error));
-			else resolve(res);
+		pendingScreenshots.push(() => {
+			try {
+				resolve(fn());
+			} catch (err) {
+				reject(err);
+			}
 		});
 		requestRender();
 	});
+}
+
+function requestScreenshot(opts = {}) {
+	const maxWidth = normalizeMaxWidth(opts?.maxWidth, 1024);
+	return runAfterRenderFrame(() => captureCanvasNow(maxWidth));
+}
+
+const QUAD_PANELS = [
+	{ view: 'iso', label: 'ISO' },
+	{ view: 'front', label: 'FRONT (+Z)' },
+	{ view: 'left', label: 'LEFT (-X)' },
+	{ view: 'back', label: 'BACK (-Z)' },
+];
+
+async function captureQuadScreenshot(opts = {}) {
+	const zoom = opts?.zoom != null ? Number(opts.zoom) : 1.0;
+	const maxWidth = normalizeMaxWidth(opts?.maxWidth, 1280);
+	if (!viewerReady) {
+		const side = Math.max(256, Math.min(1024, maxWidth > 0 ? maxWidth : 1024));
+		const req = computeBuildRequest();
+		const res = await callWorker({
+			type: 'preview_rgba',
+			source: els.editor.value,
+			width: side,
+			height: side,
+			viewOrd: 0,
+			channelOrd: 0,
+			bakeRes: req.bakeRes,
+			flags: req.flags,
+		});
+		if (!res.ok) throw new Error(res.error || 'CPU quad preview failed');
+		const rw = res.info.width ?? side;
+		const rh = res.info.height ?? side;
+		const off = document.createElement('canvas');
+		off.width = rw;
+		off.height = rh;
+		const ctx = off.getContext('2d');
+		ctx.putImageData(new ImageData(new Uint8ClampedArray(res.bytes.buffer, res.bytes.byteOffset, res.bytes.byteLength), rw, rh), 0, 0);
+		return { ...encodeCanvasPng(off, maxWidth), mode: 'cpu-fallback-quad', views: QUAD_PANELS.map((p) => p.view) };
+	}
+
+	const savedCam = getCameraState();
+	const srcW = Math.max(1, els.gpuCanvas.width);
+	const srcH = Math.max(1, els.gpuCanvas.height);
+	const targetOutW = maxWidth > 0 ? Math.min(maxWidth, srcW * 2) : srcW * 2;
+	const tileW = Math.max(128, Math.floor(targetOutW / 2));
+	const tileH = Math.max(96, Math.round(tileW * (srcH / srcW)));
+
+	const sheet = document.createElement('canvas');
+	sheet.width = tileW * 2;
+	sheet.height = tileH * 2;
+	const ctx = sheet.getContext('2d');
+	ctx.imageSmoothingEnabled = true;
+	ctx.imageSmoothingQuality = 'high';
+	ctx.fillStyle = '#0e1015';
+	ctx.fillRect(0, 0, sheet.width, sheet.height);
+
+	try {
+		for (let i = 0; i < QUAD_PANELS.length; i++) {
+			const panel = QUAD_PANELS[i];
+			const preset = computeCameraForView(panel.view, zoom);
+			viewer.viewer_set_camera(preset.yaw, preset.pitch, preset.distance, preset.target[0], preset.target[1], preset.target[2]);
+			const ox = (i % 2) * tileW;
+			const oy = Math.floor(i / 2) * tileH;
+			await runAfterRenderFrame(() => {
+				ctx.drawImage(els.gpuCanvas, ox, oy, tileW, tileH);
+			});
+			ctx.fillStyle = 'rgba(14, 16, 21, 0.72)';
+			ctx.fillRect(ox + 8, oy + 8, panel.label.length * 7.2 + 14, 22);
+			ctx.fillStyle = '#e5e9f0';
+			ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, monospace';
+			ctx.textBaseline = 'middle';
+			ctx.fillText(panel.label, ox + 15, oy + 19);
+		}
+		ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
+		ctx.lineWidth = 1;
+		ctx.beginPath();
+		ctx.moveTo(tileW + 0.5, 0);
+		ctx.lineTo(tileW + 0.5, sheet.height);
+		ctx.moveTo(0, tileH + 0.5);
+		ctx.lineTo(sheet.width, tileH + 0.5);
+		ctx.stroke();
+	} finally {
+		if (savedCam) {
+			viewer.viewer_set_camera(savedCam.yaw, savedCam.pitch, savedCam.distance, savedCam.target[0], savedCam.target[1], savedCam.target[2]);
+			requestRender();
+		}
+	}
+
+	return {
+		...encodeCanvasPng(sheet, 0),
+		mode: 'webgpu-quad',
+		views: QUAD_PANELS.map((p) => p.view),
+	};
+}
+
+async function captureRequestedScreenshot(params = {}) {
+	const viewStr = typeof params?.view === 'string' ? params.view.trim().toLowerCase() : '';
+	const zoom = params?.zoom != null ? Number(params.zoom) : 1.0;
+	if (viewStr === 'quad') {
+		return captureQuadScreenshot({ zoom, maxWidth: params?.max_width });
+	}
+	if (viewerReady && viewStr) {
+		const preset = computeCameraForView(viewStr, zoom);
+		viewer.viewer_set_camera(preset.yaw, preset.pitch, preset.distance, preset.target[0], preset.target[1], preset.target[2]);
+		requestRender();
+	}
+	return requestScreenshot({ maxWidth: params?.max_width });
 }
 
 function loadGlbIntoViewer(bytes) {
@@ -1440,7 +1582,7 @@ const mcpClient = new McpClient({
 			}
 			const r = await rebuild();
 			if (params.screenshot === true && r.ok) {
-				return { ...r, rebuilt: true, screenshot: await requestScreenshot() };
+				return { ...r, rebuilt: true, screenshot: await captureRequestedScreenshot(params) };
 			}
 			return { ...r, rebuilt: true };
 		},
@@ -1459,7 +1601,7 @@ const mcpClient = new McpClient({
 			}
 			const r = await rebuild();
 			if (params.screenshot === true && r.ok) {
-				return { ...r, edits_applied: patched.editsApplied, rebuilt: true, screenshot: await requestScreenshot() };
+				return { ...r, edits_applied: patched.editsApplied, rebuilt: true, screenshot: await captureRequestedScreenshot(params) };
 			}
 			return { ...r, edits_applied: patched.editsApplied, rebuilt: true };
 		},
@@ -1468,7 +1610,7 @@ const mcpClient = new McpClient({
 			await maybeEnsureSamplesForSource(els.editor.value);
 			const r = await rebuild();
 			if (params?.screenshot === true && r.ok) {
-				return { ...r, screenshot: await requestScreenshot() };
+				return { ...r, screenshot: await captureRequestedScreenshot(params) };
 			}
 			return r;
 		},
@@ -1577,11 +1719,13 @@ const mcpClient = new McpClient({
 			path: normalizeVfsPath(params.path),
 		}),
 		set_view: async (params) => {
+			const viewStr = typeof params.view === 'string' ? params.view.trim().toLowerCase() : '';
+			const isQuad = viewStr === 'quad';
 			if (params.reset_camera && viewerReady) {
 				viewer.viewer_reset_camera();
 			}
-			if (viewerReady && typeof params.view === 'string' && params.view.trim()) {
-				const preset = computeCameraForView(params.view, params.zoom != null ? Number(params.zoom) : 1.0);
+			if (viewerReady && viewStr) {
+				const preset = computeCameraForView(isQuad ? 'iso' : viewStr, params.zoom != null ? Number(params.zoom) : 1.0);
 				const t = Array.isArray(params.target) && params.target.length === 3 ? params.target : preset.target;
 				viewer.viewer_set_camera(
 					params.yaw ?? preset.yaw,
@@ -1644,36 +1788,16 @@ const mcpClient = new McpClient({
 			}
 			requestRender();
 			if (params.screenshot === true) {
-				const screenshot = await requestScreenshot();
+				const screenshot = isQuad
+					? await captureQuadScreenshot({ zoom: params.zoom != null ? Number(params.zoom) : 1.0, maxWidth: params.max_width })
+					: await requestScreenshot({ maxWidth: params.max_width });
 				return { ok: true, camera: getCameraState(), bounds: getSceneBounds(), screenshot };
 			}
 			return { ok: true, camera: getCameraState(), bounds: getSceneBounds() };
 		},
 		capture_screenshot: async (params) => {
-			if (viewerReady && typeof params?.view === 'string' && params.view.trim()) {
-				const preset = computeCameraForView(params.view, params.zoom != null ? Number(params.zoom) : 1.0);
-				viewer.viewer_set_camera(preset.yaw, preset.pitch, preset.distance, preset.target[0], preset.target[1], preset.target[2]);
-				requestRender();
-			}
-			const shot = await requestScreenshot();
+			const shot = await captureRequestedScreenshot(params);
 			return { ...shot, camera: getCameraState() };
-		},
-		get_share_link: async () => {
-			const source = els.editor.value;
-			const encoded = await encodeKilnScript(source);
-			const url = buildShareUrl(encoded, location);
-			const sourceBytes = new TextEncoder().encode(source).byteLength;
-			return {
-				ok: true,
-				url,
-				chars: url.length,
-				mode: encoded.startsWith('z1.') ? 'deflate-raw' : 'raw',
-				source_bytes: sourceBytes,
-				encoded_chars: encoded.length,
-				uses_samples: scriptUsesSamples(source),
-				unshared_assets: findUnsharedAssetRefs(source),
-				long_url_warning: url.length > LONG_URL_WARN_CHARS,
-			};
 		},
 	},
 });

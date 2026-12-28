@@ -27,17 +27,18 @@ const (
 	legacyToken   = "default"
 )
 
-const serverInstructions = `Connected to a live Kiln Playground browser tab (native Y-up, meters, front +Z, ground y=0).
+const serverInstructions = `Connected to a live Kiln Playground browser tab (native Y-up, meters, front +Z, ground y=0, angles in degrees; raw yaw/pitch on set_view are RADIANS).
 
-Quickstart workflow:
-1. Call get_docs(topic="core") first (or get_docs(topic="topics") for all 17 spec topics, get_docs(std="organic") for std/*.kiln macros, and get_examples() for verified scripts).
-2. Iterate geometry fast with set_code(code=..., bake=false, screenshot=true) — sub-second rebuilds.
-3. Run inspect_scene(lint=true) to check per-part min/max/center bounds and floating/intersecting/z_fighting issues.
-4. Inspect angles easily with set_view(view="iso"|"front"|"back"|"left"|"right"|"top", screenshot=true) or capture_screenshot(view=...). Note: raw yaw/pitch angles on set_view are in RADIANS.
-5. Make targeted tweaks with patch_code(old_text=..., new_text=..., rebuild=true, screenshot=true) instead of resending the full script.
-6. Run final PBR baking with rebuild(bake=true, bake_res=512, fast_bake=true) (optional tex_format="ktx2" for smaller GLBs).
-7. Built-in KTX2 samples auto-load when referenced: samples/wood_trim.ktx2, samples/iron_trim.ktx2, samples/cobble_pbr.ktx2, samples/terracotta_tile.ktx2.
-8. Call get_share_link() to return a shareable ?kiln=... URL for the current script.`
+Quickstart workflow & best practices:
+1. Call get_docs(topic="core") first (or get_docs(topic="topics") for all 17 spec topics, get_docs(std="organic") for std/*.kiln macros, and get_examples() — e.g. id="patrol_cruiser" for hard-surface/vehicles).
+2. Iterate geometry fast with set_code(code=..., bake=false, screenshot=true, view="quad") — sub-second rebuilds + 2x2 iso/front/left/back sheet in one PNG.
+3. Run inspect_scene(lint=true) to check per-part bounds and floating/intersecting/multi-cluster z_fighting/emissive_saturation issues.
+4. Shared procedural materials: pass tileable=true on pbr(..., tileable=true) / preset(..., tileable=true) so Kiln bakes once per scene. Repeated parts: use _proto + instance()/instances() so geometry & textures are shared.
+5. Curved surfaces: use surface_hit(target, origin, dir=), against(), or decal_proj() instead of hand-interpolating loft stations. 2D->3D planes: axis=y->(x,z), axis=z->(x,y), axis=x->(z,y).
+6. Keep HDR emissive_strength in 1.5..3.5 to avoid ACES hue shift. Punctual point_light/spot_light accents layer onto the default studio lighting rig.
+7. Make targeted tweaks with patch_code(old_text=..., new_text=..., rebuild=true, screenshot=true, view="quad") instead of resending the full script.
+8. Run final PBR baking with rebuild(bake=true, bake_res=512, fast_bake=true) (optional tex_format="ktx2" for smaller GLBs).
+9. Built-in KTX2 samples auto-load when referenced: samples/wood_trim.ktx2, samples/iron_trim.ktx2, samples/cobble_pbr.ktx2, samples/terracotta_tile.ktx2.`
 
 type toolDef struct {
 	Name        string         `json:"name"`
@@ -88,6 +89,8 @@ var mcpTools = []toolDef{
 				"code":        map[string]any{"type": "string", "description": "Complete .kiln script source."},
 				"rebuild":     map[string]any{"type": "boolean", "description": "Rebuild the GLB after updating the editor (default true)."},
 				"screenshot":  map[string]any{"type": "boolean", "description": "When true and rebuild succeeds, attach a PNG viewport screenshot to the response."},
+				"view":        map[string]any{"type": "string", "enum": []string{"quad", "iso", "front", "back", "left", "right", "top", "bottom"}, "description": "Optional view preset (use 'quad' for a 2x2 iso/front/left/back contact sheet) when screenshot=true."},
+				"max_width":   map[string]any{"type": "integer", "description": "Optional max screenshot width in px (256..2048, or 0 for native; default 1024 single / 1280 quad)."},
 				"bake":        map[string]any{"type": "boolean", "description": "Optional override for Bake PBR checkbox (false = fast unbaked geometry iteration)."},
 				"bake_res":    map[string]any{"type": "integer", "description": "Optional override for bake resolution (128, 256, 512, 1024, 2048)."},
 				"fast_bake":   map[string]any{"type": "boolean", "description": "Optional override for Fast bake (8 AO samples)."},
@@ -128,6 +131,8 @@ var mcpTools = []toolDef{
 				},
 				"rebuild":     map[string]any{"type": "boolean", "description": "Rebuild the GLB after patching (default true)."},
 				"screenshot":  map[string]any{"type": "boolean", "description": "When true and rebuild succeeds, attach a PNG viewport screenshot to the response."},
+				"view":        map[string]any{"type": "string", "enum": []string{"quad", "iso", "front", "back", "left", "right", "top", "bottom"}, "description": "Optional view preset (use 'quad' for a 2x2 sheet) when screenshot=true."},
+				"max_width":   map[string]any{"type": "integer", "description": "Optional max screenshot width in px (256..2048, or 0 for native; default 1024 single / 1280 quad)."},
 				"bake":        map[string]any{"type": "boolean"},
 				"bake_res":    map[string]any{"type": "integer"},
 				"fast_bake":   map[string]any{"type": "boolean"},
@@ -150,6 +155,8 @@ var mcpTools = []toolDef{
 			"type": "object",
 			"properties": map[string]any{
 				"screenshot":  map[string]any{"type": "boolean", "description": "When true and rebuild succeeds, attach a PNG viewport screenshot to the response."},
+				"view":        map[string]any{"type": "string", "enum": []string{"quad", "iso", "front", "back", "left", "right", "top", "bottom"}, "description": "Optional view preset (use 'quad' for a 2x2 sheet) when screenshot=true."},
+				"max_width":   map[string]any{"type": "integer", "description": "Optional max screenshot width in px (256..2048, or 0 for native; default 1024 single / 1280 quad)."},
 				"bake":        map[string]any{"type": "boolean"},
 				"bake_res":    map[string]any{"type": "integer"},
 				"fast_bake":   map[string]any{"type": "boolean"},
@@ -212,8 +219,9 @@ var mcpTools = []toolDef{
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"view":         map[string]any{"type": "string", "enum": []string{"iso", "front", "back", "left", "right", "top", "bottom"}, "description": "Named camera angle auto-framed from the scene bounding box."},
+				"view":         map[string]any{"type": "string", "enum": []string{"quad", "iso", "front", "back", "left", "right", "top", "bottom"}, "description": "Named camera angle auto-framed from the scene bounding box (use 'quad' with screenshot=true for a 2x2 sheet)."},
 				"zoom":         map[string]any{"type": "number", "description": "Distance multiplier in 0.2..5.0 (smaller = closer; default 1.0)."},
+				"max_width":    map[string]any{"type": "integer", "description": "Optional max screenshot width in px (256..2048, or 0 for native; default 1024 single / 1280 quad)."},
 				"yaw":          map[string]any{"type": "number", "description": "Orbit azimuth angle in RADIANS (0 = +Z front, pi/2 = +X right)."},
 				"pitch":        map[string]any{"type": "number", "description": "Orbit elevation angle in RADIANS (clamped to -1.45..1.45)."},
 				"distance":     map[string]any{"type": "number", "description": "Camera distance from target in meters (0.25..60)."},
@@ -233,19 +241,15 @@ var mcpTools = []toolDef{
 	},
 	{
 		Name:        "capture_screenshot",
-		Description: "Capture a PNG screenshot of the live WebGPU viewport canvas immediately after rendering a frame (optionally switching to a named camera view first).",
+		Description: "Capture a PNG screenshot of the live WebGPU viewport canvas immediately after rendering a frame (use view='quad' for a single 2x2 iso/front/left/back contact sheet).",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"view": map[string]any{"type": "string", "enum": []string{"iso", "front", "back", "left", "right", "top", "bottom"}, "description": "Optional named camera preset auto-framed from scene bounds before capture."},
-				"zoom": map[string]any{"type": "number", "description": "Optional distance multiplier in 0.2..5.0 when view is set."},
+				"view":      map[string]any{"type": "string", "enum": []string{"quad", "iso", "front", "back", "left", "right", "top", "bottom"}, "description": "Optional named camera preset ('quad' renders 2x2 iso/front/left/back) auto-framed from scene bounds before capture."},
+				"zoom":      map[string]any{"type": "number", "description": "Optional distance multiplier in 0.2..5.0 when view is set."},
+				"max_width": map[string]any{"type": "integer", "description": "Optional max output width in px (256..2048, or 0 for native canvas resolution; default 1024 single / 1280 quad)."},
 			},
 		},
-	},
-	{
-		Name:        "get_share_link",
-		Description: "Generate a compressed shareable ?kiln=... URL for the current editor script so the user can open or share the scene directly.",
-		InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
 	},
 }
 
@@ -278,7 +282,7 @@ var mcpResources = []resourceDef{
 	{URI: "kiln://std/materials.kiln", Name: "std/materials.kiln", Description: "Smart PBR materials (smart_moss, smart_rust, smart_edge_chip, smart_grime, smart_stone_wall, smart_aged_bronze, smart_oak_planks, smart_woven_cloth)", MimeType: "text/plain"},
 	{URI: "kiln://std/organic.kiln", Name: "std/organic.kiln", Description: "Organic assets (rock_boulder, rock_crag, mushroom, tree_trunk, canopy_cluster, crystal_cluster, ivy_vine, moss_scatter)", MimeType: "text/plain"},
 	{URI: "kiln://std/vfx.kiln", Name: "std/vfx.kiln", Description: "VFX geometry and emissive/particle material helpers", MimeType: "text/plain"},
-	// 7 playground preset examples
+	// 8 playground preset examples
 	{URI: "kiln://examples/treasure_chest", Name: "Example: Treasure Chest", Description: "Trim-sheet oak planks, riveted iron bands, gold lock & ruby", MimeType: "text/plain"},
 	{URI: "kiln://examples/trim_sheet_props", Name: "Example: Trim Sheet Props", Description: "Slatted crates & coopered barrel sharing 2 KTX2 trim sheets", MimeType: "text/plain"},
 	{URI: "kiln://examples/physics_contraption", Name: "Example: Physics Contraption", Description: "Ramp, dominoes & trim-sheet crates with colliders and rigid-body extras", MimeType: "text/plain"},
@@ -286,6 +290,7 @@ var mcpResources = []resourceDef{
 	{URI: "kiln://examples/diving_helmet", Name: "Example: Mark V Diving Helmet", Description: "Hammered copper & aged brass helmet with refractive glass on oak plinth", MimeType: "text/plain"},
 	{URI: "kiln://examples/rune_golem", Name: "Example: Mossy Rune Golem", Description: "Analytic SDF sculpt with mossy stone, bronze trim & glowing runes", MimeType: "text/plain"},
 	{URI: "kiln://examples/ktx2_shaderball", Name: "Example: KTX2 Material Shaderball", Description: "External KTX2 UASTC+Zstd and ETC1S shaderballs via load_mat", MimeType: "text/plain"},
+	{URI: "kiln://examples/patrol_cruiser", Name: "Example: Patrol Cruiser", Description: "Hard-surface vehicle reference using loft, surface_hit, decal_proj, tileable materials & instanced wheels", MimeType: "text/plain"},
 }
 
 var knownTools = func() map[string]bool {

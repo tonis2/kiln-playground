@@ -1079,29 +1079,20 @@ fn void Renderer.render_frame(&self, Scene* scene, PhysicsState* physics, OrbitC
 	float fill = (flags & FLAG_STUDIO_FILL) != 0 ? 0.58f : 0.14f;
 	uint light_count = 0;
 
-	if (scene.lights.len() > 0)
+	bool has_dir_light = false;
+	foreach (&l : scene.lights)
 	{
-		foreach (&l : scene.lights)
+		if (l.kind == DIRECTIONAL)
 		{
-			if (light_count >= 16) break;
-			ColMat4 wm = scene.nodes[l.node_idx].world_mat;
-			float[<3>] pos = { wm.m[12], wm.m[13], wm.m[14] };
-			float[<3>] dir = mat4_mul_dir(wm, { 0, 0, -1 });
-			if (dir.length_sq() < 1e-8f) { dir = { 0, -1, 0 }; } else { dir = dir.normalize(); }
-			// Normalize glTF punctual candela/lux values mildly for balanced studio exposure.
-			float intensity = l.kind == DIRECTIONAL ? l.intensity * 0.85f : l.intensity * 0.35f;
-			su.lights[light_count] = {
-				.pos_type = { pos.x, pos.y, pos.z, (float)l.kind },
-				.dir_range = { dir.x, dir.y, dir.z, l.range },
-				.color_intensity = { l.color[0], l.color[1], l.color[2], intensity },
-				.cone_pad = { l.inner_cone_cos, l.outer_cone_cos, 0, 0 },
-			};
-			light_count++;
+			has_dir_light = true;
+			break;
 		}
 	}
-	else
+
+	if (!has_dir_light)
 	{
-		// Default 3-point studio rig
+		// Keep default 3-point studio directional rig unless the scene defines an explicit directional light,
+		// so punctual point/spot accents layer cleanly on top of balanced studio lighting.
 		float[<3>] d0 = ((float[<3>]){ -0.55f, -0.78f, -0.45f }).normalize();
 		float[<3>] d1 = ((float[<3>]){  0.75f, -0.25f, -0.35f }).normalize();
 		float[<3>] d2 = ((float[<3>]){  0.20f, -0.45f,  0.85f }).normalize();
@@ -1109,6 +1100,24 @@ fn void Renderer.render_frame(&self, Scene* scene, PhysicsState* physics, OrbitC
 		su.lights[1] = { .pos_type = { 0, 0, 0, 0 }, .dir_range = { d1.x, d1.y, d1.z, 0 }, .color_intensity = { 0.62f, 0.78f, 1.0f, 1.15f } };
 		su.lights[2] = { .pos_type = { 0, 0, 0, 0 }, .dir_range = { d2.x, d2.y, d2.z, 0 }, .color_intensity = { 0.95f, 0.84f, 0.72f, 0.85f } };
 		light_count = 3;
+	}
+
+	foreach (&l : scene.lights)
+	{
+		if (light_count >= 16) break;
+		ColMat4 wm = scene.nodes[l.node_idx].world_mat;
+		float[<3>] pos = { wm.m[12], wm.m[13], wm.m[14] };
+		float[<3>] dir = mat4_mul_dir(wm, { 0, 0, -1 });
+		if (dir.length_sq() < 1e-8f) { dir = { 0, -1, 0 }; } else { dir = dir.normalize(); }
+		// Normalize glTF punctual candela/lux values mildly for balanced studio exposure.
+		float intensity = l.kind == DIRECTIONAL ? l.intensity * 0.85f : l.intensity * 0.35f;
+		su.lights[light_count] = {
+			.pos_type = { pos.x, pos.y, pos.z, (float)l.kind },
+			.dir_range = { dir.x, dir.y, dir.z, l.range },
+			.color_intensity = { l.color[0], l.color[1], l.color[2], intensity },
+			.cone_pad = { l.inner_cone_cos, l.outer_cone_cos, 0, 0 },
+		};
+		light_count++;
 	}
 
 	su.env_params = { fill, (float)shading_mode, (float)light_count, time };
