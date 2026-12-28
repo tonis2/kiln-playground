@@ -7,9 +7,50 @@ import { McpClient } from './mcp-client.js';
 // Kiln WASM flags (kiln/src/wasm/api.c3)
 const KILN_FLAG_BAKE = 1 << 0;
 const KILN_FLAG_SKIP_FLAT = 1 << 1;
+const KILN_FLAG_MERGE_ALL = 1 << 2;
 const KILN_FLAG_QUANTIZE = 1 << 3;
+const KILN_FLAG_CULL_HIDDEN = 1 << 4;
 const KILN_FLAG_SINGLE_ATLAS = 1 << 5;
 const KILN_FLAG_FAST_BAKE = 1 << 8;
+const KILN_FLAG_BATCH_FLAT = 1 << 9;
+const KILN_FLAG_NO_AO = 1 << 10;
+
+const TEX_FORMAT_ORD = {
+	png: 0,
+	ktx2: 1,
+	uastc: 2,
+	etc1s: 3,
+};
+
+const TEX_FORMAT_LABEL = {
+	png: 'PNG',
+	ktx2: 'KTX2 Smart',
+	uastc: 'KTX2 UASTC',
+	etc1s: 'KTX2 ETC1S',
+};
+
+const TEX_FORMAT_SHORT = {
+	png: '',
+	ktx2: 'KTX2',
+	uastc: 'UASTC',
+	etc1s: 'ETC1S',
+};
+
+const DEFAULT_EXPORT_SETTINGS = {
+	bake: true,
+	bakeRes: 512,
+	texFormat: 'png',
+	ktxQuality: 75,
+	aoMode: 'fast',
+	skipFlat: true,
+	atlas: false,
+	quantize: false,
+	cullHidden: false,
+	mergeAll: false,
+	batchFlat: false,
+	lods: 1,
+	lodRatio: 0.5,
+};
 
 // Viewer WASM flags (src/renderer.c3)
 const VIEW_FLAG_GRID = 1 << 0;
@@ -35,6 +76,7 @@ const els = {
 	tabMaterials: document.getElementById('tab-materials'),
 	tabAssets: document.getElementById('tab-assets'),
 	matCountBadge: document.getElementById('mat-count-badge'),
+	matTexSummary: document.getElementById('mat-tex-summary'),
 	assetCountBadge: document.getElementById('asset-count-badge'),
 	materialsList: document.getElementById('materials-list'),
 	assetsList: document.getElementById('assets-list'),
@@ -73,9 +115,30 @@ const els = {
 	presetSelect: document.getElementById('preset-select'),
 	optBake: document.getElementById('opt-bake'),
 	optBakeRes: document.getElementById('opt-bake-res'),
-	optFastBake: document.getElementById('opt-fast-bake'),
+	btnGlbSettings: document.getElementById('btn-glb-settings'),
+	settingsBadge: document.getElementById('settings-badge'),
+	glbSettingsModal: document.getElementById('glb-settings-modal'),
+	glbSettingsBackdrop: document.getElementById('glb-settings-backdrop'),
+	btnSettingsClose: document.getElementById('btn-settings-close'),
+	btnSettingsDone: document.getElementById('btn-settings-done'),
+	btnSettingsReset: document.getElementById('btn-settings-reset'),
+	btnSettingsRebuild: document.getElementById('btn-settings-rebuild'),
+	optTexFormat: document.getElementById('opt-tex-format'),
+	optKtxQuality: document.getElementById('opt-ktx-quality'),
+	optKtxQualityVal: document.getElementById('opt-ktx-quality-val'),
+	optKtxQualityHint: document.getElementById('opt-ktx-quality-hint'),
+	optBakeModal: document.getElementById('opt-bake-modal'),
+	optBakeResModal: document.getElementById('opt-bake-res-modal'),
+	optAoMode: document.getElementById('opt-ao-mode'),
+	optSkipFlat: document.getElementById('opt-skip-flat'),
 	optAtlas: document.getElementById('opt-atlas'),
 	optQuantize: document.getElementById('opt-quantize'),
+	optCullHidden: document.getElementById('opt-cull-hidden'),
+	optMergeAll: document.getElementById('opt-merge-all'),
+	optBatchFlat: document.getElementById('opt-batch-flat'),
+	optLods: document.getElementById('opt-lods'),
+	optLodRatio: document.getElementById('opt-lod-ratio'),
+	optLodRatioVal: document.getElementById('opt-lod-ratio-val'),
 	btnRebuild: document.getElementById('btn-rebuild'),
 	buildSpinner: document.getElementById('build-spinner'),
 	rebuildLabel: document.getElementById('rebuild-label'),
@@ -129,8 +192,12 @@ let useFallback = false;
 let lastGlb = null;
 let lastInfo = null;
 let lastMaterials = [];
+let lastImageSummary = { count: 0, totalBytes: 0, formats: [] };
+let lastBuiltTexFormat = 'png';
 let matBlobUrls = [];
+let matInspectSeq = 0;
 let inMaterialPreview = false;
+const exportSettings = { ...DEFAULT_EXPORT_SETTINGS };
 let dirty = false;
 let building = false;
 let physPlaying = false;
@@ -237,6 +304,9 @@ function updateStatsLine(info, elapsedMs) {
 	if (info.bytes != null) parts.push(formatBytes(info.bytes));
 	if (info.triangles != null) parts.push(`${info.triangles} tris`);
 	if (info.materials != null) parts.push(`${info.materials} mats`);
+	if (lastBuiltTexFormat !== 'png' && lastImageSummary.count > 0) {
+		parts.push(TEX_FORMAT_LABEL[lastBuiltTexFormat] || lastBuiltTexFormat.toUpperCase());
+	}
 	if (info.lights) parts.push(`${info.lights} lights`);
 	if (info.colliders) parts.push(`${info.colliders} colliders`);
 	if (info.animations) parts.push(`${info.animations} anims`);
@@ -255,20 +325,120 @@ function closeTexModal() {
 	els.texModalImg.src = '';
 }
 
+function openSettingsModal() {
+	syncSettingsToUi();
+	els.glbSettingsModal.hidden = false;
+}
+
+function closeSettingsModal() {
+	els.glbSettingsModal.hidden = true;
+}
+
+function syncSettingsToUi() {
+	const s = exportSettings;
+	els.optBake.checked = s.bake;
+	els.optBakeModal.checked = s.bake;
+	els.optBakeRes.value = String(s.bakeRes);
+	els.optBakeResModal.value = String(s.bakeRes);
+	els.optTexFormat.value = s.texFormat;
+	els.optKtxQuality.value = String(s.ktxQuality);
+	els.optKtxQualityVal.textContent = String(s.ktxQuality);
+	els.optAoMode.value = s.aoMode;
+	els.optSkipFlat.checked = s.skipFlat;
+	els.optAtlas.checked = s.atlas;
+	els.optQuantize.checked = s.quantize;
+	els.optCullHidden.checked = s.cullHidden;
+	els.optMergeAll.checked = s.mergeAll;
+	els.optBatchFlat.checked = s.batchFlat;
+	els.optLods.value = String(s.lods);
+	els.optLodRatio.value = s.lodRatio.toFixed(2);
+	els.optLodRatioVal.textContent = s.lodRatio.toFixed(2);
+
+	// Disable baking sub-options when Bake PBR is off.
+	els.optBakeRes.disabled = !s.bake;
+	els.optBakeResModal.disabled = !s.bake;
+	els.optTexFormat.disabled = !s.bake;
+	els.optAoMode.disabled = !s.bake;
+	els.optSkipFlat.disabled = !s.bake;
+	els.optAtlas.disabled = !s.bake;
+
+	const usesKtxQuality = s.bake && (s.texFormat === 'ktx2' || s.texFormat === 'etc1s');
+	els.optKtxQuality.disabled = !usesKtxQuality;
+	if (!s.bake) {
+		els.optKtxQualityHint.textContent = 'Enable Bake PBR Textures to configure embedded PNG or KTX2 compression.';
+	} else if (s.texFormat === 'png') {
+		els.optKtxQualityHint.textContent = 'Lossless PNG textures work in every glTF 2.0 viewer. Switch to KTX2 to compress textures with Basis Universal.';
+	} else if (s.texFormat === 'uastc') {
+		els.optKtxQualityHint.textContent = 'UASTC uses fixed 4×4 blocks + Zstd supercompression (fast encode, highest fidelity; quality slider applies to ETC1S).';
+	} else if (s.texFormat === 'ktx2') {
+		els.optKtxQualityHint.textContent = 'Smart KTX2 compresses color/emissive maps with ETC1S and normal/ORM/data maps with UASTC+Zstd. Quality 85–100 takes longer in browser WASM.';
+	} else {
+		els.optKtxQualityHint.textContent = 'ETC1S + BasisLZ gives the smallest .glb download size for every map. Quality 85–100 increases codebook size and WASM encode time.';
+	}
+
+	els.optLodRatio.disabled = s.lods <= 1;
+
+	const tags = [];
+	if (s.bake && s.texFormat !== 'png') tags.push(TEX_FORMAT_SHORT[s.texFormat]);
+	if (s.bake && s.atlas) tags.push('Atlas');
+	if (s.quantize) tags.push('Quant');
+	if (s.cullHidden) tags.push('Cull');
+	if (s.mergeAll) tags.push('Merge');
+	if (s.batchFlat) tags.push('Batch');
+	if (s.lods > 1) tags.push(`LOD×${s.lods}`);
+	if (tags.length > 0) {
+		els.settingsBadge.hidden = false;
+		els.settingsBadge.textContent = tags.length <= 2 ? tags.join(' · ') : `${tags[0]} +${tags.length - 1}`;
+		els.btnGlbSettings.classList.add('has-overrides');
+	} else {
+		els.settingsBadge.hidden = true;
+		els.settingsBadge.textContent = '';
+		els.btnGlbSettings.classList.remove('has-overrides');
+	}
+
+	const dlFormat = s.bake ? (TEX_FORMAT_LABEL[s.texFormat] || 'PNG') : 'Unbaked';
+	els.btnDownload.title = `Download .glb (${dlFormat}${s.bake && s.atlas ? ' · Single Atlas' : ''}${s.quantize ? ' · Quantized' : ''}${s.lods > 1 ? ` · ${s.lods} LODs` : ''})`;
+}
+
+async function rgbaToPngBlobUrl(rgbaBytes, width, height) {
+	const canvas = document.createElement('canvas');
+	canvas.width = width;
+	canvas.height = height;
+	const ctx = canvas.getContext('2d');
+	const imgData = new ImageData(new Uint8ClampedArray(rgbaBytes.buffer, rgbaBytes.byteOffset, width * height * 4), width, height);
+	ctx.putImageData(imgData, 0, 0);
+	const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+	if (!blob) throw new Error('PNG thumbnail conversion failed');
+	return URL.createObjectURL(blob);
+}
+
 function refreshMaterialInspector(glbBytes) {
+	const seq = ++matInspectSeq;
 	for (const url of matBlobUrls) URL.revokeObjectURL(url);
 	matBlobUrls = [];
 
 	const parsed = parseGlbMaterials(glbBytes);
 	lastMaterials = parsed.materials;
+	lastImageSummary = parsed.imageSummary;
 	matBlobUrls = parsed.blobUrls;
 	els.matCountBadge.textContent = String(lastMaterials.length);
+
+	if (els.matTexSummary) {
+		if (lastImageSummary.count > 0) {
+			const fmtStr = lastImageSummary.formats.join(', ');
+			els.matTexSummary.textContent = `${lastImageSummary.count} image${lastImageSummary.count === 1 ? '' : 's'} · ${formatBytes(lastImageSummary.totalBytes)} · ${fmtStr}`;
+		} else {
+			els.matTexSummary.textContent = 'Click any texture thumbnail to zoom, or Shaderball to inspect in 3D';
+		}
+	}
 
 	els.materialsList.innerHTML = '';
 	if (lastMaterials.length === 0) {
 		els.materialsList.innerHTML = '<div class="empty-state">No materials found in the built GLB.</div>';
 		return;
 	}
+
+	const ktxTargets = new Map(); // imgIdx -> { rawBytes, targets: [] }
 
 	for (const mat of lastMaterials) {
 		const card = document.createElement('div');
@@ -317,23 +487,104 @@ function refreshMaterialInspector(glbBytes) {
 				const btn = document.createElement('button');
 				btn.className = 'tex-thumb';
 				btn.type = 'button';
-				btn.title = t.tooltip || `${mat.name} — ${t.slot} (${formatBytes(t.bytes)})`;
+				const fmtSuffix = t.isKtx2 ? ` · ${t.formatLabel}` : '';
+				btn.title = t.tooltip || `${mat.name} — ${t.slot} (${formatBytes(t.bytes)}${fmtSuffix})`;
+
+				const box = document.createElement('div');
+				box.className = 'tex-thumb-box';
 				const img = document.createElement('img');
-				img.src = t.url;
 				img.alt = `${mat.name} ${t.slot}`;
 				const lbl = document.createElement('span');
 				lbl.textContent = t.slot;
-				img.addEventListener('load', () => {
-					lbl.textContent = `${t.slot} (${img.naturalWidth}px)`;
-				});
-				btn.append(img, lbl);
-				btn.addEventListener('click', () => openTexModal(`${mat.name} — ${t.slot} (${formatBytes(t.bytes)})`, t.url));
+
+				if (t.isKtx2 && !t.url) {
+					img.hidden = true;
+					const ph = document.createElement('div');
+					ph.className = 'tex-thumb-placeholder';
+					ph.textContent = t.ktx2?.codec || 'KTX2';
+					const fmtBadge = document.createElement('span');
+					fmtBadge.className = 'tex-thumb-fmt';
+					fmtBadge.textContent = t.ktx2?.codec || 'KTX2';
+					box.append(ph, img, fmtBadge);
+					const dimsLabel = t.ktx2 ? `${t.ktx2.width}px · ${t.ktx2.codec}` : 'KTX2';
+					lbl.textContent = `${t.slot} (${dimsLabel})`;
+
+					let resolvedUrl = '';
+					btn.addEventListener('click', () => {
+						if (!resolvedUrl) return;
+						openTexModal(`${mat.name} — ${t.slot} (${formatBytes(t.bytes)}${fmtSuffix})`, resolvedUrl);
+					});
+
+					if (t.rawBytes) {
+						let entry = ktxTargets.get(t.imgIdx);
+						if (!entry) {
+							entry = { rawBytes: t.rawBytes, targets: [] };
+							ktxTargets.set(t.imgIdx, entry);
+						}
+						entry.targets.push({
+							img,
+							ph,
+							lbl,
+							slot: t.slot,
+							codec: t.ktx2?.codec || 'KTX2',
+							setUrl: (u) => { resolvedUrl = u; },
+						});
+					}
+				} else {
+					img.src = t.url;
+					img.addEventListener('load', () => {
+						lbl.textContent = `${t.slot} (${img.naturalWidth}px)`;
+					});
+					box.appendChild(img);
+					btn.addEventListener('click', () => openTexModal(`${mat.name} — ${t.slot} (${formatBytes(t.bytes)})`, t.url));
+				}
+
+				btn.append(box, lbl);
 				thumbs.appendChild(btn);
 			}
 			card.appendChild(thumbs);
 		}
 
 		els.materialsList.appendChild(card);
+	}
+
+	if (ktxTargets.size > 0) {
+		(async () => {
+			for (const [, entry] of ktxTargets) {
+				if (seq !== matInspectSeq) return;
+				const rawCopy = entry.rawBytes.slice();
+				const res = await callWorker({ type: 'decode_ktx2', bytes: rawCopy }, [rawCopy.buffer]);
+				if (seq !== matInspectSeq) return;
+				if (!res.ok) {
+					for (const tgt of entry.targets) {
+						tgt.ph.textContent = 'ERR';
+					}
+					continue;
+				}
+				try {
+					const w = res.info?.width ?? 0;
+					const h = res.info?.height ?? 0;
+					if (w <= 0 || h <= 0) throw new Error('Invalid KTX2 dimensions');
+					const url = await rgbaToPngBlobUrl(res.bytes, w, h);
+					if (seq !== matInspectSeq) {
+						URL.revokeObjectURL(url);
+						return;
+					}
+					matBlobUrls.push(url);
+					for (const tgt of entry.targets) {
+						tgt.setUrl(url);
+						tgt.img.src = url;
+						tgt.img.hidden = false;
+						tgt.ph.hidden = true;
+						tgt.lbl.textContent = `${tgt.slot} (${w}px · ${tgt.codec})`;
+					}
+				} catch {
+					for (const tgt of entry.targets) {
+						tgt.ph.textContent = 'ERR';
+					}
+				}
+			}
+		})();
 	}
 }
 
@@ -404,16 +655,49 @@ function renderAssetsList() {
 	}
 }
 
-function computeKilnFlags() {
-	const bake = els.optBake.checked;
-	let kilnFlags = 0;
-	if (bake) {
-		kilnFlags |= KILN_FLAG_BAKE;
-		if (els.optFastBake?.checked) kilnFlags |= KILN_FLAG_FAST_BAKE | KILN_FLAG_SKIP_FLAT;
-		if (els.optAtlas?.checked) kilnFlags |= KILN_FLAG_SINGLE_ATLAS;
+function computeBuildRequest(overrides = {}) {
+	const s = { ...exportSettings, ...overrides };
+	let flags = 0;
+	let aoSamples = 0;
+	if (s.bake) {
+		flags |= KILN_FLAG_BAKE;
+		if (s.skipFlat) flags |= KILN_FLAG_SKIP_FLAT;
+		if (s.atlas) flags |= KILN_FLAG_SINGLE_ATLAS;
+		if (s.aoMode === 'fast') {
+			flags |= KILN_FLAG_FAST_BAKE;
+			aoSamples = 8;
+		} else if (s.aoMode === 'off') {
+			flags |= KILN_FLAG_FAST_BAKE | KILN_FLAG_NO_AO;
+			aoSamples = 0;
+		} else if (s.aoMode === 'high') {
+			aoSamples = 64;
+		} else {
+			aoSamples = 32;
+		}
 	}
-	if (els.optQuantize.checked) kilnFlags |= KILN_FLAG_QUANTIZE;
-	return kilnFlags;
+	if (s.quantize) flags |= KILN_FLAG_QUANTIZE;
+	if (s.cullHidden) flags |= KILN_FLAG_CULL_HIDDEN;
+	if (s.mergeAll) flags |= KILN_FLAG_MERGE_ALL;
+	if (s.batchFlat) flags |= KILN_FLAG_BATCH_FLAT;
+
+	const texFormatOrd = s.bake ? (TEX_FORMAT_ORD[s.texFormat] ?? 0) : 0;
+	const ktxQuality = texFormatOrd > 0 ? Math.max(1, Math.min(100, Math.round(s.ktxQuality))) : 0;
+	const lods = Math.max(1, Math.min(8, Math.round(s.lods)));
+	const lodRatio = lods > 1 ? Math.max(0.05, Math.min(0.95, Number(s.lodRatio))) : 0;
+
+	return {
+		bakeRes: s.bake ? Number(s.bakeRes) : 0,
+		flags,
+		texFormatOrd,
+		ktxQuality,
+		aoSamples,
+		lods,
+		lodRatio,
+	};
+}
+
+function computeKilnFlags() {
+	return computeBuildRequest().flags;
 }
 
 async function previewMaterialOnShaderball(label, vfsPath) {
@@ -424,11 +708,12 @@ async function previewMaterialOnShaderball(label, vfsPath) {
 	els.buildSpinner.hidden = false;
 	setStatus(`Previewing ${label}…`, 'busy');
 
+	const req = computeBuildRequest({ texFormat: 'png', atlas: false, mergeAll: false, lods: 1, lodRatio: 0 });
 	const res = await callWorker({
 		type: 'build_glb',
 		source: src,
-		bakeRes: Number(els.optBakeRes.value),
-		flags: computeKilnFlags() & ~KILN_FLAG_SINGLE_ATLAS,
+		...req,
+		bakeRes: Number(exportSettings.bakeRes),
 	});
 
 	building = false;
@@ -448,7 +733,7 @@ async function previewMaterialOnShaderball(label, vfsPath) {
 	if (viewerReady) {
 		loadGlbIntoViewer(res.bytes);
 	} else if (useFallback) {
-		await renderFallbackPreview(src, Number(els.optBakeRes.value), computeKilnFlags());
+		await renderFallbackPreview(src, Number(exportSettings.bakeRes), req.flags);
 	}
 }
 
@@ -681,15 +966,16 @@ async function rebuild() {
 	showConsole('');
 
 	const source = els.editor.value;
-	const bake = els.optBake.checked;
-	const bakeRes = Number(els.optBakeRes.value);
-	const kilnFlags = computeKilnFlags();
+	const req = computeBuildRequest();
+	const activeTexFormat = exportSettings.bake ? exportSettings.texFormat : 'png';
+	if (activeTexFormat !== 'png') {
+		setStatus('Baking & compressing KTX2 GLB…', 'busy');
+	}
 
 	const res = await callWorker({
 		type: 'build_glb',
 		source,
-		bakeRes: bake ? bakeRes : 0,
-		flags: kilnFlags,
+		...req,
 	});
 
 	building = false;
@@ -708,11 +994,12 @@ async function rebuild() {
 
 	lastGlb = res.bytes;
 	lastInfo = res.info;
+	lastBuiltTexFormat = activeTexFormat;
 	setDirty(false);
 	els.btnDownload.disabled = false;
 	setStatus('Built successfully', 'ok');
-	updateStatsLine(res.info, res.elapsedMs);
 	refreshMaterialInspector(res.bytes);
+	updateStatsLine(res.info, res.elapsedMs);
 
 	if (res.info?.warnings?.length > 0) {
 		showConsole(res.info.warnings.join('\n'), true);
@@ -721,18 +1008,47 @@ async function rebuild() {
 	if (viewerReady) {
 		loadGlbIntoViewer(res.bytes);
 	} else if (useFallback) {
-		await renderFallbackPreview(source, bake ? bakeRes : 0, kilnFlags);
+		await renderFallbackPreview(source, req.bakeRes, req.flags);
 	}
 
 	return { ok: true, info: res.info, elapsedMs: res.elapsedMs };
 }
 
 function applyBuildOverrides(params = {}) {
-	if (typeof params.bake === 'boolean') els.optBake.checked = params.bake;
-	if (params.bake_res != null) els.optBakeRes.value = String(params.bake_res);
-	if (typeof params.fast_bake === 'boolean') els.optFastBake.checked = params.fast_bake;
-	if (typeof params.atlas === 'boolean') els.optAtlas.checked = params.atlas;
-	if (typeof params.quantize === 'boolean') els.optQuantize.checked = params.quantize;
+	if (typeof params.bake === 'boolean') exportSettings.bake = params.bake;
+	if (params.bake_res != null) {
+		const r = Number(params.bake_res);
+		if ([128, 256, 512, 1024, 2048].includes(r)) exportSettings.bakeRes = r;
+	}
+	if (typeof params.fast_bake === 'boolean') {
+		exportSettings.aoMode = params.fast_bake ? 'fast' : 'standard';
+	}
+	if (params.ao_samples != null) {
+		const ao = Number(params.ao_samples);
+		if (ao <= 0) exportSettings.aoMode = 'off';
+		else if (ao <= 12) exportSettings.aoMode = 'fast';
+		else if (ao <= 48) exportSettings.aoMode = 'standard';
+		else exportSettings.aoMode = 'high';
+	}
+	if (typeof params.skip_flat === 'boolean') exportSettings.skipFlat = params.skip_flat;
+	if (typeof params.atlas === 'boolean') exportSettings.atlas = params.atlas;
+	if (typeof params.quantize === 'boolean') exportSettings.quantize = params.quantize;
+	if (typeof params.cull_hidden === 'boolean') exportSettings.cullHidden = params.cull_hidden;
+	if (typeof params.merge_all === 'boolean') exportSettings.mergeAll = params.merge_all;
+	if (typeof params.batch_flat === 'boolean') exportSettings.batchFlat = params.batch_flat;
+	if (typeof params.tex_format === 'string' && Object.prototype.hasOwnProperty.call(TEX_FORMAT_ORD, params.tex_format)) {
+		exportSettings.texFormat = params.tex_format;
+	}
+	if (params.ktx_quality != null && Number.isFinite(Number(params.ktx_quality))) {
+		exportSettings.ktxQuality = Math.max(1, Math.min(100, Math.round(Number(params.ktx_quality))));
+	}
+	if (params.lods != null && Number.isFinite(Number(params.lods))) {
+		exportSettings.lods = Math.max(1, Math.min(4, Math.round(Number(params.lods))));
+	}
+	if (params.lod_ratio != null && Number.isFinite(Number(params.lod_ratio))) {
+		exportSettings.lodRatio = Math.max(0.25, Math.min(0.85, Number(params.lod_ratio)));
+	}
+	syncSettingsToUi();
 }
 
 function base64ToBytes(b64) {
@@ -838,11 +1154,20 @@ const mcpClient = new McpClient({
 			code: els.editor.value,
 			preset: els.presetSelect.value,
 			dirty,
-			bake: els.optBake.checked,
-			bake_res: Number(els.optBakeRes.value),
-			fast_bake: els.optFastBake.checked,
-			atlas: els.optAtlas.checked,
-			quantize: els.optQuantize.checked,
+			bake: exportSettings.bake,
+			bake_res: exportSettings.bakeRes,
+			fast_bake: exportSettings.aoMode === 'fast',
+			ao_samples: exportSettings.aoMode === 'off' ? 0 : (exportSettings.aoMode === 'fast' ? 8 : (exportSettings.aoMode === 'high' ? 64 : 32)),
+			skip_flat: exportSettings.skipFlat,
+			atlas: exportSettings.atlas,
+			quantize: exportSettings.quantize,
+			tex_format: exportSettings.texFormat,
+			ktx_quality: exportSettings.ktxQuality,
+			cull_hidden: exportSettings.cullHidden,
+			merge_all: exportSettings.mergeAll,
+			batch_flat: exportSettings.batchFlat,
+			lods: exportSettings.lods,
+			lod_ratio: exportSettings.lodRatio,
 		}),
 		set_code: async (params) => {
 			if (typeof params.code !== 'string') throw new Error('code must be a string');
@@ -862,6 +1187,8 @@ const mcpClient = new McpClient({
 		},
 		get_scene_info: async () => ({
 			stats: lastInfo,
+			image_summary: lastImageSummary,
+			export_settings: { ...exportSettings },
 			materials: lastMaterials.map(({ index, name, metallic, roughness, clearcoat, transmission, ior, badges, textures }) => ({
 				index, name, metallic, roughness, clearcoat, transmission, ior, badges,
 				textures: textures.map((t) => t.slot),
@@ -953,6 +1280,28 @@ function wireEvents() {
 	// Texture modal
 	els.btnTexModalClose.addEventListener('click', closeTexModal);
 	els.texModalBackdrop.addEventListener('click', closeTexModal);
+
+	// GLB Settings modal
+	els.btnGlbSettings.addEventListener('click', openSettingsModal);
+	els.btnSettingsClose.addEventListener('click', closeSettingsModal);
+	els.btnSettingsDone.addEventListener('click', closeSettingsModal);
+	els.glbSettingsBackdrop.addEventListener('click', closeSettingsModal);
+	els.btnSettingsReset.addEventListener('click', () => {
+		Object.assign(exportSettings, DEFAULT_EXPORT_SETTINGS);
+		syncSettingsToUi();
+		setDirty(true);
+	});
+	els.btnSettingsRebuild.addEventListener('click', () => {
+		closeSettingsModal();
+		rebuild();
+	});
+	els.glbSettingsModal.addEventListener('keydown', (e) => {
+		if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+			e.preventDefault();
+			closeSettingsModal();
+			rebuild();
+		}
+	});
 
 	// Exit shaderball preview
 	els.btnExitPreview.addEventListener('click', exitMaterialPreview);
@@ -1105,9 +1454,73 @@ function wireEvents() {
 		}
 	});
 
-	for (const ctrl of [els.optBake, els.optBakeRes, els.optFastBake, els.optAtlas, els.optQuantize]) {
-		ctrl.addEventListener('change', () => setDirty(true));
-	}
+	const markSettingDirty = () => {
+		syncSettingsToUi();
+		setDirty(true);
+	};
+	els.optBake.addEventListener('change', () => {
+		exportSettings.bake = els.optBake.checked;
+		markSettingDirty();
+	});
+	els.optBakeModal.addEventListener('change', () => {
+		exportSettings.bake = els.optBakeModal.checked;
+		markSettingDirty();
+	});
+	els.optBakeRes.addEventListener('change', () => {
+		exportSettings.bakeRes = Number(els.optBakeRes.value);
+		markSettingDirty();
+	});
+	els.optBakeResModal.addEventListener('change', () => {
+		exportSettings.bakeRes = Number(els.optBakeResModal.value);
+		markSettingDirty();
+	});
+	els.optTexFormat.addEventListener('change', () => {
+		exportSettings.texFormat = els.optTexFormat.value;
+		markSettingDirty();
+	});
+	els.optKtxQuality.addEventListener('input', () => {
+		exportSettings.ktxQuality = Number(els.optKtxQuality.value);
+		els.optKtxQualityVal.textContent = String(exportSettings.ktxQuality);
+		setDirty(true);
+	});
+	els.optAoMode.addEventListener('change', () => {
+		exportSettings.aoMode = els.optAoMode.value;
+		markSettingDirty();
+	});
+	els.optSkipFlat.addEventListener('change', () => {
+		exportSettings.skipFlat = els.optSkipFlat.checked;
+		markSettingDirty();
+	});
+	els.optAtlas.addEventListener('change', () => {
+		exportSettings.atlas = els.optAtlas.checked;
+		markSettingDirty();
+	});
+	els.optQuantize.addEventListener('change', () => {
+		exportSettings.quantize = els.optQuantize.checked;
+		markSettingDirty();
+	});
+	els.optCullHidden.addEventListener('change', () => {
+		exportSettings.cullHidden = els.optCullHidden.checked;
+		markSettingDirty();
+	});
+	els.optMergeAll.addEventListener('change', () => {
+		exportSettings.mergeAll = els.optMergeAll.checked;
+		markSettingDirty();
+	});
+	els.optBatchFlat.addEventListener('change', () => {
+		exportSettings.batchFlat = els.optBatchFlat.checked;
+		markSettingDirty();
+	});
+	els.optLods.addEventListener('change', () => {
+		exportSettings.lods = Number(els.optLods.value);
+		markSettingDirty();
+	});
+	els.optLodRatio.addEventListener('input', () => {
+		exportSettings.lodRatio = Number(els.optLodRatio.value);
+		els.optLodRatioVal.textContent = exportSettings.lodRatio.toFixed(2);
+		setDirty(true);
+	});
+	syncSettingsToUi();
 	els.btnRebuild.addEventListener('click', rebuild);
 	els.btnDownload.addEventListener('click', () => {
 		if (!lastGlb) return;
@@ -1172,9 +1585,15 @@ function wireEvents() {
 	});
 
 	window.addEventListener('keydown', (e) => {
-		if (e.key === 'Escape' && !els.texModal.hidden) {
-			closeTexModal();
-			return;
+		if (e.key === 'Escape') {
+			if (!els.texModal.hidden) {
+				closeTexModal();
+				return;
+			}
+			if (!els.glbSettingsModal.hidden) {
+				closeSettingsModal();
+				return;
+			}
 		}
 		if (e.target === els.editor || e.target.tagName === 'INPUT') return;
 		if (e.key === 'r' || e.key === 'R') {

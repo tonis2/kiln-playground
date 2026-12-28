@@ -88,6 +88,38 @@ self.onmessage = async ({ data }) => {
 			self.postMessage({ id, ok: true, count: w.kiln_vfs_count?.() ?? 0 });
 			return;
 		}
+		if (data.type === 'decode_ktx2') {
+			if (!w.kiln_decode_ktx2_rgba) {
+				self.postMessage({ id, ok: false, error: 'kiln_decode_ktx2_rgba not exported', elapsedMs: performance.now() - t0 });
+				return;
+			}
+			const raw = data.bytes instanceof Uint8Array ? data.bytes : new Uint8Array(data.bytes ?? []);
+			const dPtr = raw.byteLength > 0 ? w.kiln_alloc(raw.byteLength) : 0;
+			if (raw.byteLength > 0 && dPtr === 0) {
+				self.postMessage({ id, ok: false, error: 'WASM allocation failed', elapsedMs: performance.now() - t0 });
+				return;
+			}
+			try {
+				if (raw.byteLength > 0) {
+					new Uint8Array(w.memory.buffer, dPtr, raw.byteLength).set(raw);
+				}
+				const rc = w.kiln_decode_ktx2_rgba(dPtr, raw.byteLength);
+				const elapsedMs = performance.now() - t0;
+				if (rc !== 0) {
+					const err = dec.decode(readBytes(w.kiln_error_ptr, w.kiln_error_len)) || `KTX2 decode error code ${rc}`;
+					self.postMessage({ id, ok: false, code: rc, error: err, elapsedMs });
+					return;
+				}
+				const bytes = readBytes(w.kiln_result_ptr, w.kiln_result_len);
+				const infoRaw = dec.decode(readBytes(w.kiln_info_ptr, w.kiln_info_len));
+				const info = infoRaw ? JSON.parse(infoRaw) : {};
+				self.postMessage({ id, ok: true, type: 'decode_ktx2', bytes, info, elapsedMs }, [bytes.buffer]);
+			} finally {
+				if (dPtr) w.kiln_free(dPtr);
+				w.kiln_reset();
+			}
+			return;
+		}
 
 		const srcBytes = enc.encode(data.source ?? '');
 		const ptr = w.kiln_alloc(srcBytes.length);
@@ -110,6 +142,18 @@ self.onmessage = async ({ data }) => {
 					data.channelOrd ?? 0,
 					data.bakeRes ?? 512,
 					data.flags ?? 0
+				);
+			} else if (w.kiln_eval_glb_ex) {
+				rc = w.kiln_eval_glb_ex(
+					ptr,
+					srcBytes.length,
+					data.bakeRes ?? 512,
+					data.flags ?? 0,
+					data.texFormatOrd ?? 0,
+					data.ktxQuality ?? 0,
+					data.aoSamples ?? 0,
+					data.lods ?? 0,
+					data.lodRatio ?? 0
 				);
 			} else {
 				rc = w.kiln_eval_glb(ptr, srcBytes.length, data.bakeRes ?? 512, data.flags ?? 0);

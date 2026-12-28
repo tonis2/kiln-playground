@@ -85,20 +85,17 @@
 							<option value="256">256</option>
 							<option value="512" selected>512</option>
 							<option value="1024">1024</option>
+							<option value="2048">2048</option>
 						</select>
 					</label>
-					<label class="check-group" title="Fast interactive bake (8 AO samples, skips flat materials)">
-						<input type="checkbox" id="opt-fast-bake" checked />
-						<span>Fast</span>
-					</label>
-					<label class="check-group" title="Pack all materials and parts into one shared texture atlas (smaller .glb)">
-						<input type="checkbox" id="opt-atlas" />
-						<span>Single Atlas</span>
-					</label>
-					<label class="check-group" title="Enable KHR_mesh_quantization">
-						<input type="checkbox" id="opt-quantize" />
-						<span>Quantize</span>
-					</label>
+					<button id="btn-glb-settings" class="btn btn-subtle settings-btn" type="button" title="Configure GLB baking, KTX2 compression, atlas, and mesh export settings">
+						<svg class="settings-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+							<circle cx="12" cy="12" r="3"></circle>
+							<path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+						</svg>
+						<span>Settings</span>
+						<span id="settings-badge" class="settings-badge" hidden></span>
+					</button>
 					<button id="btn-rebuild" class="btn btn-primary" title="Rebuild GLB (Cmd/Ctrl+Enter)">
 						<span class="spinner" id="build-spinner" hidden></span>
 						<span id="rebuild-label">Rebuild GLB</span>
@@ -116,7 +113,7 @@
 				<div id="tab-materials" class="tab-panel scroll-panel" hidden>
 					<div class="panel-header">
 						<span>Baked GLB Materials</span>
-						<span class="panel-hint">Click any texture thumbnail to zoom, or Shaderball to inspect in 3D</span>
+						<span id="mat-tex-summary" class="panel-hint">Click any texture thumbnail to zoom, or Shaderball to inspect in 3D</span>
 					</div>
 					<div id="materials-list" class="materials-list">
 						<div class="empty-state">Build a scene to inspect its PBR materials and textures.</div>
@@ -221,6 +218,116 @@
 				</div>
 			</section>
 		</main>
+	</div>
+
+	<div id="glb-settings-modal" class="settings-modal" hidden role="dialog" aria-modal="true" aria-labelledby="glb-settings-title">
+		<div class="settings-modal-backdrop" id="glb-settings-backdrop"></div>
+		<div class="settings-modal-card">
+			<div class="settings-modal-header">
+				<span id="glb-settings-title">GLB Bake &amp; Export Settings</span>
+				<button id="btn-settings-close" class="btn btn-sm" type="button">Close</button>
+			</div>
+			<div class="settings-modal-body">
+				<section class="settings-section">
+					<h3 class="settings-section-title">Texture Compression</h3>
+					<label class="settings-row">
+						<span>Texture Format</span>
+						<select id="opt-tex-format">
+							<option value="png">PNG (Lossless — universal glTF 2.0)</option>
+							<option value="ktx2">KTX2 Smart (ETC1S color + UASTC data)</option>
+							<option value="etc1s">KTX2 ETC1S (Smallest file size)</option>
+							<option value="uastc">KTX2 UASTC 4×4 (Highest quality)</option>
+						</select>
+					</label>
+					<label class="settings-row">
+						<span>KTX2 Quality</span>
+						<div class="settings-range-wrap">
+							<input type="range" id="opt-ktx-quality" min="1" max="100" step="1" value="75" />
+							<span id="opt-ktx-quality-val" class="settings-range-val">75</span>
+						</div>
+					</label>
+					<p id="opt-ktx-quality-hint" class="settings-hint">Lossless PNG textures work in every glTF 2.0 viewer. Switch to KTX2 to compress textures with Basis Universal.</p>
+				</section>
+
+				<section class="settings-section">
+					<h3 class="settings-section-title">PBR Baking &amp; Atlas</h3>
+					<label class="settings-row-check">
+						<input type="checkbox" id="opt-bake-modal" checked />
+						<span>Bake PBR Textures <small>Synthesize albedo, normal, ORM, and extension maps</small></span>
+					</label>
+					<label class="settings-row">
+						<span>Bake Resolution</span>
+						<select id="opt-bake-res-modal">
+							<option value="128">128 × 128</option>
+							<option value="256">256 × 256</option>
+							<option value="512" selected>512 × 512</option>
+							<option value="1024">1024 × 1024</option>
+							<option value="2048">2048 × 2048</option>
+						</select>
+					</label>
+					<label class="settings-row">
+						<span>Ambient Occlusion</span>
+						<select id="opt-ao-mode">
+							<option value="fast" selected>Fast (8 samples)</option>
+							<option value="standard">Standard (32 samples)</option>
+							<option value="high">High (64 samples)</option>
+							<option value="off">Off (skip ray AO)</option>
+						</select>
+					</label>
+					<label class="settings-row-check">
+						<input type="checkbox" id="opt-skip-flat" checked />
+						<span>Skip Flat Materials <small>Keep solid-color non-procedural materials untextured</small></span>
+					</label>
+					<label class="settings-row-check">
+						<input type="checkbox" id="opt-atlas" />
+						<span>Single Shared Atlas <small>Pack all parts &amp; materials into one shared UV atlas</small></span>
+					</label>
+				</section>
+
+				<section class="settings-section">
+					<h3 class="settings-section-title">Mesh &amp; Geometry</h3>
+					<label class="settings-row-check">
+						<input type="checkbox" id="opt-quantize" />
+						<span>Quantize Vertices (KHR_mesh_quantization) <small>Compact SHORT positions, BYTE normals, USHORT UVs</small></span>
+					</label>
+					<label class="settings-row-check">
+						<input type="checkbox" id="opt-cull-hidden" />
+						<span>Cull Hidden Contact Faces <small>Remove fully covered internal faces before baking</small></span>
+					</label>
+					<label class="settings-row-check">
+						<input type="checkbox" id="opt-merge-all" />
+						<span>Merge All Parts <small>Combine non-instanced parts into a single mesh</small></span>
+					</label>
+					<label class="settings-row-check">
+						<input type="checkbox" id="opt-batch-flat" />
+						<span>Batch Flat Materials (COLOR_0) <small>Merge matte opaque flat primitives via vertex colors</small></span>
+					</label>
+					<label class="settings-row">
+						<span>LOD Levels</span>
+						<select id="opt-lods">
+							<option value="1" selected>1 (LOD0 only)</option>
+							<option value="2">2 (LOD0–LOD1)</option>
+							<option value="3">3 (LOD0–LOD2)</option>
+							<option value="4">4 (LOD0–LOD3)</option>
+						</select>
+					</label>
+					<label class="settings-row">
+						<span>LOD Triangle Ratio</span>
+						<div class="settings-range-wrap">
+							<input type="range" id="opt-lod-ratio" min="0.25" max="0.85" step="0.05" value="0.50" disabled />
+							<span id="opt-lod-ratio-val" class="settings-range-val">0.50</span>
+						</div>
+					</label>
+				</section>
+			</div>
+			<div class="settings-modal-footer">
+				<button id="btn-settings-reset" class="btn btn-sm" type="button">Reset Defaults</button>
+				<div class="settings-footer-right">
+					<button id="btn-settings-done" class="btn btn-sm" type="button">Close</button>
+					<button id="btn-settings-rebuild" class="btn btn-sm btn-primary-inline" type="button">Rebuild GLB</button>
+				</div>
+			</div>
+		</div>
 	</div>
 
 	<div id="tex-modal" class="tex-modal" hidden>

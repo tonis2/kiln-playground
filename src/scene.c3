@@ -680,10 +680,29 @@ fn void read_acc_vec(gltf::Accessor* acc, char* base, sz stride, sz idx, float* 
 
 fn int texture_image_index(gltf::Gltf* g, gltf::TextureInfo info) @local
 {
-	if (info.source < 0 || (sz)info.source >= g.textures.len()) return -1;
-	int img_idx = g.textures[(sz)info.source].source;
-	if (img_idx < 0 || (sz)img_idx >= g.images.len()) return -1;
-	return img_idx;
+	if (info.source < 0 || (sz)info.source >= g.images.len()) return -1;
+	return info.source;
+}
+
+fn bool is_secondary_lod_name(String name) @local
+{
+	if (name.len < 5) return false;
+	sz p = name.len - 5;
+	return name[p] == '_' && name[p + 1] == 'L' && name[p + 2] == 'O' && name[p + 3] == 'D'
+		&& name[p + 4] >= '1' && name[p + 4] <= '9';
+}
+
+fn bool is_node_tree_visible(List {SceneNode}* nodes, sz ni) @local
+{
+	sz cur = ni;
+	for (sz depth = 0; depth < nodes.len(); depth++)
+	{
+		if (!(*nodes)[cur].visible) return false;
+		int parent = (*nodes)[cur].parent;
+		if (parent < 0 || (sz)parent >= nodes.len()) return true;
+		cur = (sz)parent;
+	}
+	return true;
 }
 
 fn bool mat4_is_non_identity(Matrix4f mat) @local
@@ -1182,7 +1201,7 @@ fn void? Scene.load_glb(&self, char[] glb_bytes) => @pool()
 			.local_mat = local,
 			.world_mat = local,
 			.skin_idx = gn.skin,
-			.visible = true,
+			.visible = gn.visible && !is_secondary_lod_name(gn.name),
 		});
 	}
 
@@ -1198,6 +1217,7 @@ fn void? Scene.load_glb(&self, char[] glb_bytes) => @pool()
 	// 5. Draws (including EXT_mesh_gpu_instancing)
 	for (sz ni = 0; ni < node_count; ni++)
 	{
+		if (!is_node_tree_visible(&self.nodes, ni)) continue;
 		gltf::Node gn = g.nodes[ni];
 		if (gn.mesh < 0 || (sz)gn.mesh >= mesh_count) continue;
 		sz pstart = mesh_prim_start[(sz)gn.mesh];

@@ -1,13 +1,49 @@
 // Zero-WASM GLB material & embedded texture inspector.
 // Parses the binary glTF header, JSON chunk, and BIN bufferViews directly in JS.
 
+const KTX2_MAGIC = [0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32, 0x30, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A];
+
+function hasKtx2Magic(bytes) {
+	if (!bytes || bytes.byteLength < 12) return false;
+	for (let i = 0; i < 12; i++) {
+		if (bytes[i] !== KTX2_MAGIC[i]) return false;
+	}
+	return true;
+}
+
+export function parseKtx2Header(bytes) {
+	if (!bytes || bytes.byteLength < 80 || !hasKtx2Magic(bytes)) return null;
+	const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+	const width = dv.getUint32(20, true);
+	const height = dv.getUint32(24, true);
+	const levels = dv.getUint32(40, true);
+	const supercompression = dv.getUint32(44, true);
+	const dfdOff = dv.getUint32(48, true);
+	let codec = '';
+	if (dfdOff > 0 && dfdOff + 16 <= bytes.byteLength) {
+		const model = bytes[dfdOff + 12];
+		if (model === 163) codec = 'ETC1S';
+		else if (model === 166) codec = 'UASTC';
+		else if (model === 134) codec = 'BC7';
+		else if (model === 161) codec = 'ETC2';
+		else if (model === 162) codec = 'ASTC';
+	}
+	if (!codec) {
+		if (supercompression === 1) codec = 'ETC1S';
+		else if (supercompression === 2) codec = 'UASTC';
+		else codec = 'RAW';
+	}
+	return { width, height, levels, codec, label: `KTX2 ${codec}` };
+}
+
 export function parseGlbMaterials(glbBytes) {
+	const emptySummary = { count: 0, totalBytes: 0, formats: [] };
 	if (!glbBytes || glbBytes.byteLength < 20) {
-		return { materials: [], blobUrls: [] };
+		return { materials: [], blobUrls: [], imageSummary: emptySummary };
 	}
 	const dv = new DataView(glbBytes.buffer, glbBytes.byteOffset, glbBytes.byteLength);
 	if (dv.getUint32(0, true) !== 0x46546C67) {
-		return { materials: [], blobUrls: [] };
+		return { materials: [], blobUrls: [], imageSummary: emptySummary };
 	}
 
 	let offset = 12;
@@ -31,11 +67,13 @@ export function parseGlbMaterials(glbBytes) {
 	}
 
 	if (!json || !Array.isArray(json.materials)) {
-		return { materials: [], blobUrls: [] };
+		return { materials: [], blobUrls: [], imageSummary: emptySummary };
 	}
 
 	const blobUrls = [];
 	const imageUrls = new Map();
+	const uniqueFormats = new Set();
+	let totalImageBytes = 0;
 
 	const getImageUrl = (texInfo) => {
 		if (!texInfo || texInfo.index == null) return null;
@@ -54,10 +92,37 @@ export function parseGlbMaterials(glbBytes) {
 			if (end <= binOffset + binLen) {
 				const slice = glbBytes.slice(start, end);
 				const mime = img.mimeType || 'image/png';
-				const url = URL.createObjectURL(new Blob([slice], { type: mime }));
-				blobUrls.push(url);
-				const info = { imgIdx, url, mime, bytes: slice.byteLength };
+				const isKtx2 = mime === 'image/ktx2' || hasKtx2Magic(slice);
+				let info;
+				if (isKtx2) {
+					const ktx2 = parseKtx2Header(slice);
+					info = {
+						imgIdx,
+						url: null,
+						mime: 'image/ktx2',
+						bytes: slice.byteLength,
+						isKtx2: true,
+						rawBytes: slice,
+						ktx2,
+						formatLabel: ktx2 ? ktx2.label : 'KTX2',
+					};
+				} else {
+					const url = URL.createObjectURL(new Blob([slice], { type: mime }));
+					blobUrls.push(url);
+					info = {
+						imgIdx,
+						url,
+						mime,
+						bytes: slice.byteLength,
+						isKtx2: false,
+						rawBytes: null,
+						ktx2: null,
+						formatLabel: mime === 'image/jpeg' ? 'JPEG' : 'PNG',
+					};
+				}
 				imageUrls.set(imgIdx, info);
+				totalImageBytes += info.bytes;
+				uniqueFormats.add(info.formatLabel);
 				return info;
 			}
 		}
@@ -138,7 +203,15 @@ export function parseGlbMaterials(glbBytes) {
 		};
 	});
 
-	return { materials, blobUrls };
+	return {
+		materials,
+		blobUrls,
+		imageSummary: {
+			count: imageUrls.size,
+			totalBytes: totalImageBytes,
+			formats: Array.from(uniqueFormats),
+		},
+	};
 }
 
 export function linearToHexColor(rgb) {
