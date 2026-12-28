@@ -846,6 +846,53 @@ input[type="checkbox"] {
 
 .preview-banner[hidden] { display: none; }
 
+/* Share Link Topbar Popover */
+.share-wrap { position: relative; }
+
+.share-btn { gap: 5px; }
+
+.share-icon {
+	flex-shrink: 0;
+	opacity: 0.85;
+}
+
+.share-btn.copied {
+	border-color: rgba(57, 217, 138, 0.55);
+	color: var(--success);
+}
+
+.share-popover {
+	position: absolute;
+	top: calc(100% + 8px);
+	right: 0;
+	width: 360px;
+	max-width: calc(100vw - 24px);
+	padding: 12px;
+	border-radius: 9px;
+	background: var(--bg-1);
+	border: 1px solid var(--border);
+	box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+	z-index: 40;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.share-popover[hidden] { display: none; }
+
+.share-note {
+	font-size: 11px;
+	line-height: 1.4;
+	padding: 6px 8px;
+	border-radius: 5px;
+	background: rgba(245, 185, 66, 0.1);
+	border: 1px solid rgba(245, 185, 66, 0.35);
+	color: #f8d483;
+	word-break: break-word;
+}
+
+.share-note[hidden] { display: none; }
+
 /* MCP Topbar Popover */
 .mcp-wrap { position: relative; }
 

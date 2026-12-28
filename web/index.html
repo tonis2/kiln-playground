@@ -53,6 +53,25 @@
 						</details>
 					</div>
 				</div>
+				<div class="share-wrap">
+					<button id="btn-share-link" class="btn btn-subtle share-btn" type="button" title="Copy a shareable URL containing the current Kiln script">
+						<svg class="share-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+							<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path>
+							<path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path>
+						</svg>
+						<span id="share-btn-label">Get link</span>
+					</button>
+					<div id="share-popover" class="share-popover" hidden>
+						<div class="popover-title">Share Kiln Script</div>
+						<p class="popover-desc">Anyone with this link opens the same Kiln script in their editor and builds it locally. Local uploaded textures/assets are not embedded in the URL.</p>
+						<div class="popover-row">
+							<input type="text" id="share-link-url" readonly aria-label="Shareable Kiln URL" />
+							<button id="btn-share-copy" class="btn btn-sm btn-primary-inline" type="button">Copy</button>
+						</div>
+						<div id="share-status" class="popover-status"></div>
+						<div id="share-note" class="share-note" hidden></div>
+					</div>
+				</div>
 				<button id="btn-download" class="btn btn-subtle" disabled>Download .glb</button>
 			</div>
 		</header>

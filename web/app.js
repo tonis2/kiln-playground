@@ -3,6 +3,17 @@ import { PRESETS } from './presets.js';
 import { BrowserVfs, normalizeVfsPath } from './vfs.js';
 import { parseGlbMaterials, linearToHexColor, buildMaterialPreviewSource, resolveMaterialNameInSource } from './materials.js';
 import { McpClient } from './mcp-client.js';
+import {
+	encodeKilnScript,
+	decodeKilnScript,
+	buildShareUrl,
+	readShareParam,
+	scriptUsesSamples,
+	findUnsharedAssetRefs,
+	LONG_URL_WARN_CHARS,
+} from './share.js';
+
+const SHARED_PRESET_ID = '__shared__';
 
 // Kiln WASM flags (kiln/src/wasm/api.c3)
 const KILN_FLAG_BAKE = 1 << 0;
@@ -97,6 +108,13 @@ const els = {
 	texModalImg: document.getElementById('tex-modal-img'),
 	btnTexModalClose: document.getElementById('btn-tex-modal-close'),
 	btnMcpToggle: document.getElementById('btn-mcp-toggle'),
+	btnShareLink: document.getElementById('btn-share-link'),
+	shareBtnLabel: document.getElementById('share-btn-label'),
+	sharePopover: document.getElementById('share-popover'),
+	shareLinkUrl: document.getElementById('share-link-url'),
+	btnShareCopy: document.getElementById('btn-share-copy'),
+	shareStatus: document.getElementById('share-status'),
+	shareNote: document.getElementById('share-note'),
 	mcpDot: document.getElementById('mcp-dot'),
 	mcpLabel: document.getElementById('mcp-label'),
 	mcpPopover: document.getElementById('mcp-popover'),
@@ -1111,19 +1129,76 @@ function connectHostedSession(token) {
 	mcpClient.connect(wsUrl, { autoReconnect: true });
 }
 
-async function copyTextWithFeedback(btn, text, copiedLabel = 'Copied!') {
-	const prev = btn.textContent;
+let shareCopiedTimer = 0;
+
+async function copyToClipboard(text, fallbackInput) {
 	try {
 		await navigator.clipboard.writeText(text);
-		btn.textContent = copiedLabel;
+		return true;
 	} catch {
-		els.mcpAgentUrl.focus();
-		els.mcpAgentUrl.select();
-		btn.textContent = 'Select & Copy';
+		if (fallbackInput) {
+			fallbackInput.focus();
+			fallbackInput.select();
+			try {
+				if (document.execCommand?.('copy')) return true;
+			} catch {
+				// ignore execCommand failures
+			}
+		}
+		return false;
 	}
+}
+
+async function copyTextWithFeedback(btn, text, copiedLabel = 'Copied!', fallbackInput = els.mcpAgentUrl) {
+	const prev = btn.textContent;
+	const ok = await copyToClipboard(text, fallbackInput);
+	btn.textContent = ok ? copiedLabel : 'Select & Copy';
 	setTimeout(() => {
 		btn.textContent = prev;
 	}, 1500);
+}
+
+function setSharedPresetSelected() {
+	let opt = els.presetSelect.querySelector(`option[value="${SHARED_PRESET_ID}"]`);
+	if (!opt) {
+		opt = document.createElement('option');
+		opt.value = SHARED_PRESET_ID;
+		opt.textContent = 'Shared script';
+		els.presetSelect.prepend(opt);
+	}
+	els.presetSelect.value = SHARED_PRESET_ID;
+}
+
+function clearSharedPresetOption() {
+	const opt = els.presetSelect.querySelector(`option[value="${SHARED_PRESET_ID}"]`);
+	if (opt) opt.remove();
+}
+
+function clearShareUrlParam() {
+	const url = new URL(location.href);
+	let changed = false;
+	if (url.searchParams.has('kiln')) {
+		url.searchParams.delete('kiln');
+		changed = true;
+	}
+	if (url.hash && url.hash.startsWith('#kiln=')) {
+		url.hash = '';
+		changed = true;
+	}
+	if (changed) {
+		history.replaceState(null, '', url.toString());
+	}
+}
+
+function flashShareButtonCopied() {
+	if (shareCopiedTimer) clearTimeout(shareCopiedTimer);
+	els.btnShareLink.classList.add('copied');
+	els.shareBtnLabel.textContent = 'Copied!';
+	shareCopiedTimer = setTimeout(() => {
+		shareCopiedTimer = 0;
+		els.btnShareLink.classList.remove('copied');
+		els.shareBtnLabel.textContent = 'Get link';
+	}, 1600);
 }
 
 const mcpClient = new McpClient({
@@ -1364,14 +1439,70 @@ function wireEvents() {
 		}
 	});
 
-	// MCP popover
+	// MCP & Share popovers
 	els.btnMcpToggle.addEventListener('click', (e) => {
 		e.stopPropagation();
+		els.sharePopover.hidden = true;
 		els.mcpPopover.hidden = !els.mcpPopover.hidden;
 	});
 	els.mcpPopover.addEventListener('click', (e) => e.stopPropagation());
+	els.btnShareLink.addEventListener('click', async (e) => {
+		e.stopPropagation();
+		els.mcpPopover.hidden = true;
+		if (!els.sharePopover.hidden) {
+			els.sharePopover.hidden = true;
+			return;
+		}
+		try {
+			const src = els.editor.value;
+			const encoded = await encodeKilnScript(src);
+			const url = buildShareUrl(encoded, location);
+			els.shareLinkUrl.value = url;
+			els.sharePopover.hidden = false;
+
+			const copied = await copyToClipboard(url, els.shareLinkUrl);
+			const rawBytes = new TextEncoder().encode(src).byteLength;
+			if (copied) {
+				els.shareStatus.className = 'popover-status ok';
+				els.shareStatus.textContent = `Copied link (${url.length.toLocaleString()} chars · ${formatBytes(rawBytes)} script)`;
+				flashShareButtonCopied();
+			} else {
+				els.shareStatus.className = 'popover-status';
+				els.shareStatus.textContent = `Select and press Ctrl/Cmd+C to copy (${url.length.toLocaleString()} chars)`;
+			}
+
+			const notes = [];
+			const localRefs = findUnsharedAssetRefs(src);
+			if (localRefs.length > 0) {
+				notes.push(`Local VFS asset(s) not included in link: ${localRefs.join(', ')}`);
+			}
+			if (url.length > LONG_URL_WARN_CHARS) {
+				notes.push(`This URL is ${url.length.toLocaleString()} characters long — some apps or proxies may truncate very long links.`);
+			}
+			if (notes.length > 0) {
+				els.shareNote.textContent = notes.join(' ');
+				els.shareNote.hidden = false;
+			} else {
+				els.shareNote.textContent = '';
+				els.shareNote.hidden = true;
+			}
+		} catch (err) {
+			els.sharePopover.hidden = false;
+			els.shareStatus.className = 'popover-status err';
+			els.shareStatus.textContent = err?.message ?? String(err);
+			els.shareNote.hidden = true;
+		}
+	});
+	els.btnShareCopy.addEventListener('click', () => {
+		copyTextWithFeedback(els.btnShareCopy, els.shareLinkUrl.value, 'Copied!', els.shareLinkUrl);
+	});
+	els.shareLinkUrl.addEventListener('click', () => {
+		els.shareLinkUrl.select();
+	});
+	els.sharePopover.addEventListener('click', (e) => e.stopPropagation());
 	window.addEventListener('click', () => {
 		els.mcpPopover.hidden = true;
+		els.sharePopover.hidden = true;
 	});
 	els.btnMcpConnect.addEventListener('click', () => {
 		if (mcpClient.state === 'connected' || mcpClient.state === 'connecting') {
@@ -1410,6 +1541,8 @@ function wireEvents() {
 	els.presetSelect.addEventListener('change', async () => {
 		const preset = PRESETS.find((p) => p.id === els.presetSelect.value);
 		if (!preset) return;
+		clearSharedPresetOption();
+		clearShareUrlParam();
 		if (preset.requiresSamples) {
 			try {
 				await vfs.ensureSamplePack();
@@ -1528,7 +1661,10 @@ function wireEvents() {
 		const url = URL.createObjectURL(blob);
 		const a = document.createElement('a');
 		a.href = url;
-		a.download = `${els.presetSelect.value || 'model'}.glb`;
+		const dlName = (els.presetSelect.value && els.presetSelect.value !== SHARED_PRESET_ID)
+			? els.presetSelect.value
+			: 'kiln-scene';
+		a.download = `${dlName}.glb`;
 		a.click();
 		setTimeout(() => URL.revokeObjectURL(url), 1000);
 	});
@@ -1592,6 +1728,14 @@ function wireEvents() {
 			}
 			if (!els.glbSettingsModal.hidden) {
 				closeSettingsModal();
+				return;
+			}
+			if (!els.sharePopover.hidden) {
+				els.sharePopover.hidden = true;
+				return;
+			}
+			if (!els.mcpPopover.hidden) {
+				els.mcpPopover.hidden = true;
 				return;
 			}
 		}
@@ -1698,7 +1842,34 @@ async function boot() {
 		showConsole(`WebGPU init failed: ${err?.message ?? err}`, true);
 	}
 
-	if (PRESETS[0]?.requiresSamples) {
+	const shareParam = readShareParam(location);
+	let loadedShared = false;
+	let shareDecodeError = '';
+	let needsSamples = Boolean(PRESETS[0]?.requiresSamples);
+
+	if (shareParam !== null) {
+		try {
+			const sharedSource = await decodeKilnScript(shareParam);
+			els.editor.value = sharedSource;
+			errorLine = -1;
+			updateGutter();
+			setDirty(false);
+			const matchedPreset = PRESETS.find((p) => p.source === sharedSource);
+			if (matchedPreset) {
+				clearSharedPresetOption();
+				els.presetSelect.value = matchedPreset.id;
+			} else {
+				setSharedPresetSelected();
+			}
+			needsSamples = scriptUsesSamples(sharedSource);
+			loadedShared = true;
+		} catch {
+			shareDecodeError = 'Could not decode shared ?kiln= link (the URL may be truncated or corrupted). Loaded the default preset instead.';
+			needsSamples = Boolean(PRESETS[0]?.requiresSamples);
+		}
+	}
+
+	if (needsSamples) {
 		els.loadingText.textContent = 'Loading sample KTX2 trim sheets…';
 		try {
 			await vfs.ensureSamplePack();
@@ -1707,8 +1878,13 @@ async function boot() {
 		}
 	}
 
-	els.loadingText.textContent = 'Building initial scene…';
-	await rebuild();
+	els.loadingText.textContent = loadedShared ? 'Building shared scene…' : 'Building initial scene…';
+	const buildRes = await rebuild();
+	if (shareDecodeError) {
+		showConsole(shareDecodeError, true);
+	} else if (loadedShared && buildRes?.ok) {
+		setStatus('Loaded shared script', 'ok');
+	}
 
 	// Optional auto-connect for local MCP bridge sessions (?mcp=ws://127.0.0.1:8080/ws)
 	const params = new URLSearchParams(location.search);
