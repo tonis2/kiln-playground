@@ -536,63 +536,62 @@ def mini_crate(w=0.48, h=0.48, d=0.48, style=0) {
   merge([wood, straps]) | ground()
 }
 
-def domino_tile(seed=1) = box(0.09, 0.78, 0.42, anchor=bottom)
-  | bevel(all, 0.01, segs=1)
+def domino_tile(w=0.09, h=0.78, d=0.42, seed=1) = box(w, h, d, anchor=bottom)
+  | bevel(all, 0.009, segs=1)
   | trim(wood_trim, "pale_pine", proj="face", fit="meter", apply_mat=true)
   | uv_jitter(offset=(1.0, 0.0), seed=seed)
   | tint("#e2c79d", strength=1.0, blend="mul")
   | vcolor_jitter(val=0.08, hue=0.02, seed=seed * 13, by="island")
   | collider("box")
-  | extras(mass=0.8, restitution=0.22)
 
-# Static arena slab, launch ramp & backstop
-floor_slab = box(6.8, 0.24, 3.0, anchor=bottom)
+# Static arena slab, solid stone wedge ramp & backstop
+floor_slab = box(7.6, 0.24, 3.0, anchor=bottom)
   | bevel(top_rim, 0.025, segs=1)
   | mat(arena_stone)
   | collider("box")
-  | extras(physics="static")
+  | extras(physics="static", friction=0.65, restitution=0.10)
 
-ramp = box(2.3, 0.14, 1.05)
-  | bevel(all, 0.015, segs=1)
-  | rz(-24)
-  | move(-2.05, 0.72, 0.0)
+_ramp_profile = [(-3.30, 0.24), (-1.00, 0.24), (-2.92, 1.34), (-3.30, 1.34)]
+_ramp_proxy   = extrude2d(_ramp_profile, -0.54, 0.54, axis=z)
+ramp = _ramp_proxy
+  | bevel(sharp, 0.014, segs=1)
   | mat(arena_stone)
-  | collider("box")
-  | extras(physics="static")
+  | collider(_ramp_proxy, mode="convex")
+  | extras(physics="static", friction=0.35, restitution=0.08)
 
 backstop = box(0.22, 0.85, 2.8, anchor=bottom)
   | bevel(top_rim, 0.02, segs=1)
-  | move(3.25, 0.24, 0.0)
+  | move(3.65, 0.24, 0.0)
   | mat(arena_stone)
   | collider("box")
-  | extras(physics="static")
+  | extras(physics="static", friction=0.55, restitution=0.30)
 
-# Heavy brass striker sphere poised at top of the launch ramp
-striker = sphere(0.28, segs=24, rings=16)
-  | move(-2.65, 1.38, 0.0)
+# Heavy brass striker sphere rolling naturally down the wedge ramp under gravity
+striker = sphere(0.26, segs=24, rings=16)
+  | move(-2.76, 1.552, 0.0)
   | mat(brass_ball)
   | collider("sphere")
-  | extras(mass=6.0, vx=2.6, restitution=0.35, friction=0.25)
+  | extras(mass=3.2, restitution=0.18, friction=0.35)
 
-# Domino chain (trim-sheet pale pine tinted warm)
-domino_1 = domino_tile(1) | move(-0.60, 0.24, 0.0)
-domino_2 = domino_tile(2) | move(-0.14, 0.24, 0.02)
-domino_3 = domino_tile(3) | move( 0.32, 0.24, 0.04)
-domino_4 = domino_tile(4) | move( 0.78, 0.24, 0.02)
-domino_5 = domino_tile(5) | move( 1.24, 0.24, 0.0)
+# Rising 5-domino amplification chain (trim-sheet pale pine tinted warm)
+domino_1 = domino_tile(0.085, 0.58, 0.36, seed=1) | move(-0.58, 0.24, 0.0) | extras(mass=0.50, friction=0.85, restitution=0.12)
+domino_2 = domino_tile(0.092, 0.68, 0.39, seed=2) | move(-0.22, 0.24, 0.0) | extras(mass=0.72, friction=0.85, restitution=0.12)
+domino_3 = domino_tile(0.100, 0.78, 0.42, seed=3) | move( 0.19, 0.24, 0.0) | extras(mass=1.02, friction=0.85, restitution=0.12)
+domino_4 = domino_tile(0.108, 0.88, 0.45, seed=4) | move( 0.66, 0.24, 0.0) | extras(mass=1.45, friction=0.85, restitution=0.12)
+domino_5 = domino_tile(0.118, 1.00, 0.48, seed=5) | move( 1.19, 0.24, 0.0) | extras(mass=2.00, friction=0.85, restitution=0.12)
 
 # Stacked plaza-style slatted crates & glazed teal ceramic target spheres
-crate_a = mini_crate(0.48, 0.48, 0.48, style=0) | move(1.98, 0.24, -0.27) | collider("box") | extras(mass=0.9, restitution=0.25)
-crate_b = mini_crate(0.48, 0.48, 0.48, style=1) | move(1.98, 0.24,  0.27) | collider("box") | extras(mass=0.9, restitution=0.25)
-crate_c = mini_crate(0.44, 0.44, 0.44, style=0) | move(1.98, 0.72,  0.00) | collider("box") | extras(mass=0.75, restitution=0.25)
+crate_a = mini_crate(0.44, 0.44, 0.44, style=0) | move(2.03, 0.24, -0.255) | collider("box") | extras(mass=0.25, friction=0.22, restitution=0.18)
+crate_b = mini_crate(0.44, 0.44, 0.44, style=1) | move(2.03, 0.24,  0.255) | collider("box") | extras(mass=0.25, friction=0.22, restitution=0.18)
+crate_c = mini_crate(0.40, 0.40, 0.40, style=0) | move(2.03, 0.68,  0.000) | collider("box") | extras(mass=0.18, friction=0.22, restitution=0.18)
 
-ceramic_1 = sphere(0.22, segs=22, rings=14) | move(1.98, 1.38, 0.0)   | mat(teal_glaze) | collider("sphere") | extras(mass=0.65, restitution=0.52)
-ceramic_2 = sphere(0.20, segs=22, rings=14) | move(2.58, 0.44, -0.34) | mat(teal_glaze) | collider("sphere") | extras(mass=0.60, restitution=0.55)
-ceramic_3 = sphere(0.20, segs=22, rings=14) | move(2.58, 0.44,  0.34) | mat(teal_glaze) | collider("sphere") | extras(mass=0.60, restitution=0.55)
+ceramic_1 = sphere(0.20, segs=22, rings=14) | move(2.03, 1.28,  0.00) | mat(teal_glaze) | collider("sphere") | extras(mass=0.40, friction=0.30, restitution=0.48)
+ceramic_2 = sphere(0.19, segs=22, rings=14) | move(2.85, 0.43, -0.26) | mat(teal_glaze) | collider("sphere") | extras(mass=0.35, friction=0.28, restitution=0.52)
+ceramic_3 = sphere(0.19, segs=22, rings=14) | move(2.85, 0.43,  0.26) | mat(teal_glaze) | collider("sphere") | extras(mass=0.35, friction=0.28, restitution=0.52)
 
 # Warm glowing beacon post
-post = cyl(0.06, 1.15, segs=12, anchor=bottom) | move(-2.85, 0.24, -0.95) | mat(brass_ball)
-orb  = sphere(0.11, segs=16, rings=10) | move(-2.85, 1.48, -0.95) | mat(ember_orb)
+post = cyl(0.06, 1.15, segs=12, anchor=bottom) | move(-2.95, 0.24, -0.95) | mat(brass_ball)
+orb  = sphere(0.11, segs=16, rings=10) | move(-2.95, 1.48, -0.95) | mat(ember_orb)
 
 sun  = dir_light(color="#dce8ff", intensity=3.0, dir=(-0.45, -1.0, -0.5))
 lamp = point_light(color="#ffaa55", intensity=15.0, range=9.0, pos=(-2.4, 1.8, -0.7))

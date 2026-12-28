@@ -692,6 +692,17 @@ fn void Renderer.add_box_lines(&self, ColMat4 m, float[<3>] half, float[4] col)
 	for (sz i = 0; i < 24; i += 2) self.add_line(p[edges[i]], p[edges[i + 1]], col);
 }
 
+fn void Renderer.add_mesh_wire_lines(&self, ColMat4 m, float[<3>][] verts, uint[] wire_edges, float[4] col)
+{
+	for (sz i = 0; i + 1 < wire_edges.len; i += 2)
+	{
+		uint a = wire_edges[i];
+		uint b = wire_edges[i + 1];
+		if ((sz)a >= verts.len || (sz)b >= verts.len) continue;
+		self.add_line(mat4_mul_point(m, verts[(sz)a]), mat4_mul_point(m, verts[(sz)b]), col);
+	}
+}
+
 fn void Renderer.add_ring_lines(&self, ColMat4 m, float radius, float y_off, int axis, float[4] col)
 {
 	const int SEGS = 20;
@@ -779,6 +790,16 @@ fn void Renderer.build_overlays(&self, Scene* scene, PhysicsState* physics, uint
 						self.add_line(mat4_mul_point(m, { -b.radius, -hh, 0 }), mat4_mul_point(m, { -b.radius, hh, 0 }), c);
 						self.add_line(mat4_mul_point(m, { 0, -hh, b.radius }), mat4_mul_point(m, { 0, hh, b.radius }), c);
 						self.add_line(mat4_mul_point(m, { 0, -hh, -b.radius }), mat4_mul_point(m, { 0, hh, -b.radius }), c);
+					case CONVEX:
+					case MESH:
+						if (b.collider_idx < scene.colliders.len() && scene.colliders[b.collider_idx].wire_edges.len >= 2)
+						{
+							self.add_mesh_wire_lines(m, scene.colliders[b.collider_idx].mesh_verts, scene.colliders[b.collider_idx].wire_edges, c);
+						}
+						else
+						{
+							self.add_box_lines(m, b.size * 0.5f, c);
+						}
 				}
 			}
 		}
@@ -788,7 +809,8 @@ fn void Renderer.build_overlays(&self, Scene* scene, PhysicsState* physics, uint
 			{
 				ColMat4 nm = scene.nodes[col.physics_node_idx].world_mat;
 				float[<3>] p = mat4_mul_point(nm, col.local_offset);
-				ColMat4 m = mat4_from_trs(p, scene.nodes[col.physics_node_idx].base_r, { 1, 1, 1 });
+				float[<4>] r = quat_normalize(quat_mul(scene.nodes[col.physics_node_idx].base_r, col.local_rot));
+				ColMat4 m = mat4_from_trs(p, r, { 1, 1, 1 });
 				float[4] c = col.is_trigger ? col_trig : (col.has_motion && col.mass > 0.0f ? col_dyn : col_stat);
 				switch (col.shape)
 				{
@@ -802,6 +824,16 @@ fn void Renderer.build_overlays(&self, Scene* scene, PhysicsState* physics, uint
 						float hh = col.height * 0.5f;
 						self.add_ring_lines(m, col.radius, hh, 0, c);
 						self.add_ring_lines(m, col.radius, -hh, 0, c);
+					case CONVEX:
+					case MESH:
+						if (col.wire_edges.len >= 2)
+						{
+							self.add_mesh_wire_lines(m, col.mesh_verts, col.wire_edges, c);
+						}
+						else
+						{
+							self.add_box_lines(m, col.size * 0.5f, c);
+						}
 				}
 			}
 		}

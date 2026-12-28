@@ -9,7 +9,9 @@ struct PhysBodyRef
 {
 	sz body_id;
 	sz node_idx;
+	sz collider_idx;
 	float[<3>] shape_offset;
+	float[<4>] shape_rot;
 	ColliderShapeKind shape;
 	float[<3>] size;
 	float radius;
@@ -54,6 +56,7 @@ fn void PhysicsState.clear_world(&self)
 	}
 	foreach (sh : self.shapes)
 	{
+		if (&sh.free) sh.free();
 		mem::free(sh);
 	}
 	self.shapes.clear();
@@ -78,7 +81,7 @@ fn void PhysicsState.build_from_scene(&self, Scene* scene, bool force_dynamic)
 	collision::PhysicsWorld cfg = collision::DEFAULT_PHYSICS_WORLD;
 	cfg.gravity = { 0.0f, -9.81f, 0.0f };
 	cfg.ground_plane = { .normal = { 0.0f, 1.0f, 0.0f }, .offset = self.floor_y };
-	cfg.ccd_enabled = false;
+	cfg.ccd_enabled = true;
 	self.world = collision::create_world(cfg, self.allocator);
 	self.initialized = true;
 
@@ -121,7 +124,7 @@ fn void PhysicsState.build_from_scene(&self, Scene* scene, bool force_dynamic)
 			SceneNode* node = &scene.nodes[node_idx];
 
 			float[<3>] pos = mat4_mul_point(node.world_mat, col.local_offset);
-			float[<4>] rot = quat_normalize(node.base_r);
+			float[<4>] rot = quat_normalize(quat_mul(node.base_r, col.local_rot));
 
 			bool keep_static = col.force_static || col.is_kinematic;
 			// Fallback heuristic: keep a wide floor-resting base plinth static when nothing is annotated.
@@ -162,12 +165,12 @@ fn void PhysicsState.build_from_scene(&self, Scene* scene, bool force_dynamic)
 			bool is_static = mass <= 0.0f;
 			if (force_dynamic && !is_static)
 			{
-				float lift = 0.9f + (float)dyn_lift_idx * 0.28f;
+				float lift = 0.85f + (float)dyn_lift_idx * 0.14f;
 				pos.y += lift;
 				dyn_lift_idx++;
 			}
 
-			float rest = col.has_custom_restitution ? col.restitution : 0.32f;
+			float rest = col.has_custom_restitution ? col.restitution : 0.20f;
 			float fric_s = col.has_custom_friction ? col.friction : 0.55f;
 			float fric_d = col.has_custom_friction ? col.friction * 0.8f : 0.42f;
 
@@ -187,7 +190,7 @@ fn void PhysicsState.build_from_scene(&self, Scene* scene, bool force_dynamic)
 				}
 			}
 
-			collision::CollisionShape sh = self.alloc_shape(col.shape, col.size, col.radius, col.height);
+			collision::CollisionShape sh = self.alloc_shape(col);
 			sz body_id = self.next_id++;
 			collision::Rigidbody rb = {
 				.id = body_id,
@@ -201,8 +204,8 @@ fn void PhysicsState.build_from_scene(&self, Scene* scene, bool force_dynamic)
 				.is_static = is_static,
 				.gravity_factor = 1.0f,
 				.can_sleep = !force_dynamic || is_static,
-				.linear_dampening = col.linear_dampening > 0.0f ? col.linear_dampening : 0.96f,
-				.angular_dampening = col.angular_dampening > 0.0f ? col.angular_dampening : 0.94f,
+				.linear_dampening = col.linear_dampening > 0.0f ? col.linear_dampening : 0.98f,
+				.angular_dampening = col.angular_dampening > 0.0f ? col.angular_dampening : 0.96f,
 				.linear_velocity = init_lin,
 				.angular_velocity = init_ang,
 				.material = { .static_friction = fric_s, .dynamic_friction = fric_d, .restitution = rest },
@@ -212,7 +215,9 @@ fn void PhysicsState.build_from_scene(&self, Scene* scene, bool force_dynamic)
 			self.bodies.push({
 				.body_id = body_id,
 				.node_idx = node_idx,
+				.collider_idx = idx,
 				.shape_offset = col.local_offset,
+				.shape_rot = col.local_rot,
 				.shape = col.shape,
 				.size = col.size,
 				.radius = col.radius,
@@ -292,7 +297,9 @@ fn void PhysicsState.build_from_scene(&self, Scene* scene, bool force_dynamic)
 		self.bodies.push({
 			.body_id = body_id,
 			.node_idx = ni,
+			.collider_idx = sz::max,
 			.shape_offset = offset,
+			.shape_rot = { 0, 0, 0, 1 },
 			.shape = BOX,
 			.size = sz_vec,
 			.is_static = false,
@@ -301,30 +308,56 @@ fn void PhysicsState.build_from_scene(&self, Scene* scene, bool force_dynamic)
 	}
 }
 
-fn collision::CollisionShape PhysicsState.alloc_shape(&self, ColliderShapeKind kind, float[<3>] size, float radius, float height)
+fn collision::CollisionShape PhysicsState.alloc_shape(&self, SceneCollider* col)
 {
-	switch (kind)
+	switch (col.shape)
 	{
 		case BOX:
 			collision::Aabb3* b = mem::new(collision::Aabb3);
-			*b = collision::aabb_from_half(size);
+			*b = collision::aabb_from_half(col.size);
 			self.shapes.push(b);
 			return b;
 		case SPHERE:
 			collision::Sphere* s = mem::new(collision::Sphere);
-			*s = { .center = { 0, 0, 0 }, .radius = math::max(radius, 0.02f) };
+			*s = { .center = { 0, 0, 0 }, .radius = math::max(col.radius, 0.02f) };
 			self.shapes.push(s);
 			return s;
 		case CAPSULE:
 			collision::Capsule* c = mem::new(collision::Capsule);
-			*c = { .height = math::max(height, 0.02f), .radius_top = math::max(radius, 0.02f), .radius_bottom = math::max(radius, 0.02f) };
+			*c = { .height = math::max(col.height, 0.02f), .radius_top = math::max(col.radius, 0.02f), .radius_bottom = math::max(col.radius, 0.02f) };
 			self.shapes.push(c);
 			return c;
 		case CYLINDER:
 			collision::Cylinder* c = mem::new(collision::Cylinder);
-			*c = { .height = math::max(height, 0.02f), .radius_top = math::max(radius, 0.02f), .radius_bottom = math::max(radius, 0.02f) };
+			*c = { .height = math::max(col.height, 0.02f), .radius_top = math::max(col.radius, 0.02f), .radius_bottom = math::max(col.radius, 0.02f) };
 			self.shapes.push(c);
 			return c;
+		case CONVEX:
+			if (col.mesh_verts.len >= 4 && col.mesh_indices.len >= 3)
+			{
+				collision::Mesh* m = mem::new(collision::Mesh);
+				// Leave bvh == null so collision.c3l routes convex hulls through GJK/EPA and manifold expansion.
+				*m = collision::create_mesh(col.mesh_verts, col.mesh_indices, self.allocator);
+				self.shapes.push(m);
+				return m;
+			}
+			collision::Aabb3* fb = mem::new(collision::Aabb3);
+			*fb = collision::aabb_from_half(col.size);
+			self.shapes.push(fb);
+			return fb;
+		case MESH:
+			if (col.mesh_verts.len >= 4 && col.mesh_indices.len >= 3)
+			{
+				collision::Mesh* m = mem::new(collision::Mesh);
+				*m = collision::create_mesh(col.mesh_verts, col.mesh_indices, self.allocator);
+				m.build_bvh();
+				self.shapes.push(m);
+				return m;
+			}
+			collision::Aabb3* fb = mem::new(collision::Aabb3);
+			*fb = collision::aabb_from_half(col.size);
+			self.shapes.push(fb);
+			return fb;
 	}
 }
 
@@ -391,12 +424,13 @@ fn void PhysicsState.sync_to_scene(&self, Scene* scene)
 		collision::Rigidbody*? rb = self.world.find_body(bref.body_id);
 		if (catch rb) continue;
 		float[<4>] q = quat_normalize(rb.collider.rotation.v);
+		float[<4>] node_r = quat_normalize(quat_mul(q, quat_conj(bref.shape_rot)));
 		float[<3>] t = rb.collider.translation;
-		ColMat4 rot_mat = mat4_from_trs({ 0, 0, 0 }, q, { 1, 1, 1 });
+		ColMat4 rot_mat = mat4_from_trs({ 0, 0, 0 }, node_r, { 1, 1, 1 });
 		float[<3>] world_off = mat4_mul_dir(rot_mat, bref.shape_offset);
 		SceneNode* n = &scene.nodes[bref.node_idx];
 		n.phys_override = true;
-		n.phys_r = q;
+		n.phys_r = node_r;
 		n.phys_t = t - world_off;
 	}
 }

@@ -1,6 +1,7 @@
 module viewer;
 
 import std::collections::list;
+import std::collections::map;
 import std::collections::object;
 import std::core::mem;
 import std::encoding::json;
@@ -77,6 +78,21 @@ fn float[<4>] quat_normalize(float[<4>] q)
 	if (len_sq < 1e-10f) return { 0, 0, 0, 1 };
 	float inv = 1.0f / math::sqrt(len_sq);
 	return q * inv;
+}
+
+fn float[<4>] quat_conj(float[<4>] q)
+{
+	return { -q.x, -q.y, -q.z, q.w };
+}
+
+fn float[<4>] quat_mul(float[<4>] a, float[<4>] b)
+{
+	return {
+		a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+		a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+		a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+		a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+	};
 }
 
 fn float[<4>] quat_slerp(float[<4>] a, float[<4>] b, float t)
@@ -390,6 +406,17 @@ enum ColliderShapeKind : char
 	SPHERE,
 	CAPSULE,
 	CYLINDER,
+	CONVEX,
+	MESH,
+}
+
+struct WireEdge @local
+{
+	uint a;
+	uint b;
+	float[<3>] n0;
+	float[<3>] n1;
+	char face_count;
 }
 
 struct SceneCollider
@@ -397,10 +424,14 @@ struct SceneCollider
 	sz node_idx;
 	sz physics_node_idx;
 	float[<3>] local_offset;
+	float[<4>] local_rot;
 	ColliderShapeKind shape;
 	float[<3>] size;
 	float radius;
 	float height;
+	float[<3>][] mesh_verts; // owned by Scene, centered at collider local COM
+	uint[] mesh_indices;     // owned by Scene, 3 indices per triangle
+	uint[] wire_edges;       // owned by Scene, 2 vertex indices per edge
 	bool is_trigger;
 	bool has_motion;
 	bool is_kinematic;
@@ -512,6 +543,12 @@ fn void Scene.free(&self)
 	}
 	self.anims.free();
 	self.lights.free();
+	foreach (&col : self.colliders)
+	{
+		if (col.mesh_verts.len > 0) alloc::free(self.allocator, col.mesh_verts);
+		if (col.mesh_indices.len > 0) alloc::free(self.allocator, col.mesh_indices);
+		if (col.wire_edges.len > 0) alloc::free(self.allocator, col.wire_edges);
+	}
 	self.colliders.free();
 }
 
@@ -1319,16 +1356,19 @@ fn void? Scene.load_glb(&self, char[] glb_bytes) => @pool()
 
 		sz phys_node = ni;
 		float[<3>] offset = { 0, 0, 0 };
+		float[<4>] local_rot = { 0, 0, 0, 1 };
 		if (gn.mesh < 0 && self.nodes[ni].parent >= 0)
 		{
 			phys_node = (sz)self.nodes[ni].parent;
 			offset = self.nodes[ni].base_t;
+			local_rot = quat_normalize(self.nodes[ni].base_r);
 		}
 
 		SceneCollider sc;
 		sc.node_idx = ni;
 		sc.physics_node_idx = phys_node;
 		sc.local_offset = offset;
+		sc.local_rot = local_rot;
 		sc.is_trigger = gc.is_trigger;
 		sc.size = { 0.5, 0.5, 0.5 };
 		sc.radius = 0.25f;
@@ -1364,19 +1404,148 @@ fn void? Scene.load_glb(&self, char[] glb_bytes) => @pool()
 			{
 				float[<3>] cmin = { float::max, float::max, float::max };
 				float[<3>] cmax = { -float::max, -float::max, -float::max };
+				List {float[<3>]} welded;
+				welded.tinit();
+				List {uint} raw_indices;
+				raw_indices.tinit();
+
 				for (sz k = 0; k < pcount; k++)
 				{
 					SceneMeshPrim* pr = &self.prims[pstart + k];
-					if (pr.aabb_min.x < cmin.x) cmin.x = pr.aabb_min.x;
-					if (pr.aabb_min.y < cmin.y) cmin.y = pr.aabb_min.y;
-					if (pr.aabb_min.z < cmin.z) cmin.z = pr.aabb_min.z;
-					if (pr.aabb_max.x > cmax.x) cmax.x = pr.aabb_max.x;
-					if (pr.aabb_max.y > cmax.y) cmax.y = pr.aabb_max.y;
-					if (pr.aabb_max.z > cmax.z) cmax.z = pr.aabb_max.z;
+					if (pr.base_verts.len == 0 || pr.indices.len < 3) continue;
+					uint[] remap = mem::talloc_array(uint, pr.base_verts.len);
+					foreach (vi, &v : pr.base_verts)
+					{
+						float[<3>] p = { v.pos[0], v.pos[1], v.pos[2] };
+						if (p.x < cmin.x) cmin.x = p.x;
+						if (p.y < cmin.y) cmin.y = p.y;
+						if (p.z < cmin.z) cmin.z = p.z;
+						if (p.x > cmax.x) cmax.x = p.x;
+						if (p.y > cmax.y) cmax.y = p.y;
+						if (p.z > cmax.z) cmax.z = p.z;
+
+						// Weld flat-shaded triangle duplicates at 0.1 mm so convex hulls stay under MANIFOLD_VERTEX_LIMIT.
+						uint matched = uint::max;
+						for (sz wi = 0; wi < welded.len(); wi++)
+						{
+							float[<3>] d = p - welded[wi];
+							if (d.dot(d) < 1e-8f)
+							{
+								matched = (uint)wi;
+								break;
+							}
+						}
+						if (matched == uint::max)
+						{
+							matched = (uint)welded.len();
+							welded.push(p);
+						}
+						remap[vi] = matched;
+					}
+
+					for (sz ii = 0; ii + 2 < pr.indices.len; ii += 3)
+					{
+						uint i0 = remap[(sz)pr.indices[ii]];
+						uint i1 = remap[(sz)pr.indices[ii + 1]];
+						uint i2 = remap[(sz)pr.indices[ii + 2]];
+						if (i0 != i1 && i0 != i2 && i1 != i2)
+						{
+							raw_indices.push(i0);
+							raw_indices.push(i1);
+							raw_indices.push(i2);
+						}
+					}
 				}
-				float[<3>] sz_vec = cmax - cmin;
-				sc.size = { math::max(sz_vec.x, 0.02f), math::max(sz_vec.y, 0.02f), math::max(sz_vec.z, 0.02f) };
-				sc.local_offset = offset + (cmin + cmax) * 0.5f;
+
+				if (welded.len() > 0)
+				{
+					float[<3>] sz_vec = cmax - cmin;
+					sc.size = { math::max(sz_vec.x, 0.02f), math::max(sz_vec.y, 0.02f), math::max(sz_vec.z, 0.02f) };
+
+					float signed_vol6 = 0.0f;
+					float[<3>] weighted_com = { 0, 0, 0 };
+					for (sz ti = 0; ti + 2 < raw_indices.len(); ti += 3)
+					{
+						float[<3>] a = welded[(sz)raw_indices[ti]];
+						float[<3>] b = welded[(sz)raw_indices[ti + 1]];
+						float[<3>] c = welded[(sz)raw_indices[ti + 2]];
+						float det = a.dot(b.cross(c));
+						signed_vol6 += det;
+						weighted_com += (a + b + c) * det;
+					}
+					float[<3>] center = math::abs(signed_vol6) > 1e-6f
+						? weighted_com / (4.0f * signed_vol6)
+						: (cmin + cmax) * 0.5f;
+					sc.local_offset = offset + mat4_mul_dir(mat4_from_trs({ 0, 0, 0 }, sc.local_rot, { 1, 1, 1 }), center);
+
+					if (welded.len() >= 4 && raw_indices.len() >= 3)
+					{
+						sc.mesh_verts = alloc::new_array(self.allocator, float[<3>], welded.len());
+						foreach (wi, p : welded) sc.mesh_verts[wi] = p - center;
+						sc.mesh_indices = alloc::new_array(self.allocator, uint, raw_indices.len());
+						mem::copy(sc.mesh_indices.ptr, raw_indices.entries, raw_indices.len() * uint::size);
+						sc.shape = gc.convex_hull ? CONVEX : MESH;
+
+						// Keep boundary and sharp edges so coplanar quad diagonals don't clutter collider overlays.
+						HashMap {ulong, sz} edge_map;
+						edge_map.tinit();
+						List {WireEdge} edges;
+						edges.tinit();
+						for (sz ti = 0; ti + 2 < raw_indices.len(); ti += 3)
+						{
+							uint i0 = raw_indices[ti];
+							uint i1 = raw_indices[ti + 1];
+							uint i2 = raw_indices[ti + 2];
+							float[<3>] a = sc.mesh_verts[(sz)i0];
+							float[<3>] b = sc.mesh_verts[(sz)i1];
+							float[<3>] c = sc.mesh_verts[(sz)i2];
+							float[<3>] cr = (b - a).cross(c - a);
+							float clen = cr.length();
+							if (clen < 1e-8f) continue;
+							float[<3>] fnorm = cr * (1.0f / clen);
+
+							uint[3] tri_u = { i0, i1, i2 };
+							uint[3] tri_v = { i1, i2, i0 };
+							for (sz ei = 0; ei < 3; ei++)
+							{
+								uint ea = tri_u[ei] < tri_v[ei] ? tri_u[ei] : tri_v[ei];
+								uint eb = tri_u[ei] < tri_v[ei] ? tri_v[ei] : tri_u[ei];
+								ulong key = ((ulong)ea << 32) | (ulong)eb;
+								if (try eidx = edge_map.get(key))
+								{
+									if (edges[eidx].face_count == 1)
+									{
+										edges[eidx].n1 = fnorm;
+										edges[eidx].face_count = 2;
+									}
+								}
+								else
+								{
+									edge_map.set(key, edges.len());
+									edges.push({ .a = ea, .b = eb, .n0 = fnorm, .face_count = 1 });
+								}
+							}
+						}
+
+						const sz MAX_WIRE_EDGES = 4000;
+						List {uint} wire;
+						wire.tinit();
+						foreach (&ed : edges)
+						{
+							if (wire.len() / 2 >= MAX_WIRE_EDGES) break;
+							if (ed.face_count == 1 || ed.n0.dot(ed.n1) < 0.995f)
+							{
+								wire.push(ed.a);
+								wire.push(ed.b);
+							}
+						}
+						if (wire.len() >= 2)
+						{
+							sc.wire_edges = alloc::new_array(self.allocator, uint, wire.len());
+							mem::copy(sc.wire_edges.ptr, wire.entries, wire.len() * uint::size);
+						}
+					}
+				}
 			}
 		}
 
