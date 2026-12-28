@@ -1,0 +1,6 @@
+[submodule "kiln"]
+	path = kiln
+	url = https://github.com/tonis2/kiln.git
+[submodule "wgpu.c3l"]
+	path = wgpu.c3l
+	url = https://github.com/tonis2/wgpu.c3l.git

@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+	<meta charset="utf-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+	<title>Kiln Playground — C3 WebGPU</title>
+	<link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+	<div id="app">
+		<header class="topbar">
+			<div class="brand">
+				<span class="brand-dot"></span>
+				<span class="brand-title">Kiln Playground</span>
+				<span class="brand-sub">C3 WASM · WebGPU</span>
+			</div>
+			<div class="topbar-actions">
+				<a class="link-btn" href="https://github.com/tonis2/kiln" target="_blank" rel="noreferrer">kiln</a>
+				<a class="link-btn" href="https://github.com/tonis2/wgpu.c3l" target="_blank" rel="noreferrer">wgpu.c3l</a>
+				<button id="btn-download" class="btn btn-subtle" disabled>Download .glb</button>
+			</div>
+		</header>
+
+		<main class="split-root" id="split-root">
+			<section class="pane editor-pane" id="editor-pane">
+				<div class="toolbar">
+					<label class="ctrl-group">
+						<span>Preset</span>
+						<select id="preset-select"></select>
+					</label>
+					<label class="check-group" title="Bake procedural PBR textures (PNG)">
+						<input type="checkbox" id="opt-bake" checked />
+						<span>Bake PBR</span>
+					</label>
+					<label class="ctrl-group">
+						<span>Res</span>
+						<select id="opt-bake-res">
+							<option value="256" selected>256</option>
+							<option value="512">512</option>
+							<option value="1024">1024</option>
+						</select>
+					</label>
+					<label class="check-group" title="Enable KHR_mesh_quantization">
+						<input type="checkbox" id="opt-quantize" />
+						<span>Quantize</span>
+					</label>
+					<button id="btn-rebuild" class="btn btn-primary" title="Rebuild GLB (Cmd/Ctrl+Enter)">
+						<span class="spinner" id="build-spinner" hidden></span>
+						<span id="rebuild-label">Rebuild GLB</span>
+						<span class="dirty-dot" id="dirty-dot" hidden title="Unsaved code changes"></span>
+					</button>
+				</div>
+
+				<div class="editor-wrap">
+					<div class="gutter" id="gutter" aria-hidden="true"></div>
+					<textarea id="code-editor" spellcheck="false" autocomplete="off" autocapitalize="off"></textarea>
+				</div>
+
+				<div class="console-bar" id="console-bar">
+					<div class="console-status">
+						<span id="build-status">Ready</span>
+						<span id="stats-line" class="stats-line"></span>
+					</div>
+					<pre id="console-output" class="console-output" hidden></pre>
+				</div>
+			</section>
+
+			<div class="splitter" id="splitter" role="separator" aria-orientation="vertical"></div>
+
+			<section class="pane viewport-pane" id="viewport-pane">
+				<div class="viewport-hud top-hud">
+					<div class="hud-group">
+						<select id="shading-select" title="Shading Mode">
+							<option value="0">PBR Shaded</option>
+							<option value="1">Albedo</option>
+							<option value="2">Normal</option>
+							<option value="3">Roughness</option>
+							<option value="4">Metallic</option>
+							<option value="5">AO</option>
+						</select>
+					</div>
+					<div class="hud-group">
+						<button class="chip active" data-flag="grid">Grid</button>
+						<button class="chip active" data-flag="colliders">Colliders</button>
+						<button class="chip active" data-flag="lights">Lights</button>
+						<button class="chip" data-flag="wireframe">Wire</button>
+						<button class="chip active" data-flag="studio">Studio Fill</button>
+					</div>
+				</div>
+
+				<div class="canvas-container">
+					<canvas id="gpu-canvas"></canvas>
+					<canvas id="fallback-canvas" hidden></canvas>
+					<div id="fallback-banner" class="fallback-banner" hidden>
+						WebGPU unavailable — showing Kiln CPU preview. Editing and .glb export still work.
+					</div>
+					<div id="loading-overlay" class="loading-overlay">
+						<div class="overlay-card">
+							<span class="spinner lg"></span>
+							<span id="loading-text">Initializing WebGPU &amp; Kiln WASM…</span>
+						</div>
+					</div>
+				</div>
+
+				<div class="viewport-hud bottom-hud">
+					<div class="hud-group">
+						<button id="btn-phys-play" class="btn btn-sm">Physics: Play</button>
+						<button id="btn-phys-drop" class="btn btn-sm btn-accent">Drop Test</button>
+						<button id="btn-phys-reset" class="btn btn-sm">Reset</button>
+					</div>
+					<div class="hud-group">
+						<button id="btn-anim-play" class="btn btn-sm active">Anim: On</button>
+						<button id="btn-reset-cam" class="btn btn-sm" title="Reset Camera (R)">Reset Cam</button>
+					</div>
+				</div>
+			</section>
+		</main>
+	</div>
+
+	<script type="module" src="./app.js"></script>
+</body>
+</html>

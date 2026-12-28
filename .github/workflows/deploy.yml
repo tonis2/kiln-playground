@@ -1,0 +1,54 @@
+name: Deploy to GitHub Pages
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout with recursive submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install c3c 0.8.7
+        run: |
+          curl -sSL https://github.com/c3lang/c3c/releases/download/v0.8.7/c3-linux.tar.gz -o /tmp/c3-linux.tar.gz
+          mkdir -p /tmp/c3
+          tar -xzf /tmp/c3-linux.tar.gz -C /tmp/c3
+          C3_BIN="$(find /tmp/c3 -maxdepth 3 -type f -name c3c | head -n 1)"
+          C3_DIR="$(dirname "$C3_BIN")"
+          echo "$C3_DIR" >> "$GITHUB_PATH"
+          "$C3_BIN" --version
+
+      - name: Build WASM modules and copy WebGPU bridge
+        run: ./build.sh
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ./web
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

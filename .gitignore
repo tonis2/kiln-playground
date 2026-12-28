@@ -1,0 +1,5 @@
+build/
+web/kiln_wasm.wasm
+web/viewer.wasm
+web/webgpu.js
+.DS_Store
