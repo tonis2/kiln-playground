@@ -16,22 +16,41 @@
 			</div>
 			<div class="topbar-actions">
 				<div class="mcp-wrap">
-					<button id="btn-mcp-toggle" class="btn btn-subtle mcp-btn" title="Connect a local AI agent via MCP bridge">
+					<button id="btn-mcp-toggle" class="btn btn-subtle mcp-btn" title="Connect an AI agent via MCP">
 						<span class="mcp-dot" id="mcp-dot"></span>
 						<span id="mcp-label">MCP: Off</span>
 					</button>
 					<div id="mcp-popover" class="mcp-popover" hidden>
-						<div class="popover-title">Local MCP Bridge</div>
-						<p class="popover-desc">Run the zero-dependency bridge locally so an AI agent can edit code, upload KTX2/textures, control the camera, and capture WebGPU screenshots from this tab.</p>
-						<div class="popover-row">
-							<input type="text" id="mcp-url" value="ws://127.0.0.1:8080/ws" aria-label="Bridge WebSocket URL" />
-							<button id="btn-mcp-connect" class="btn btn-sm btn-primary-inline">Connect</button>
+						<div id="mcp-hosted-section" class="mcp-hosted-section" hidden>
+							<div class="popover-title">AI Agent MCP URL</div>
+							<p class="popover-desc">Give this private URL to any AI agent (Claude, Cursor, Antigravity, etc.) to edit code, upload assets, move the camera, and take screenshots in this tab.</p>
+							<div class="popover-row">
+								<input type="text" id="mcp-agent-url" readonly aria-label="AI Agent MCP URL" />
+								<button id="btn-mcp-copy" class="btn btn-sm btn-primary-inline">Copy</button>
+							</div>
+							<div class="popover-actions">
+								<button id="btn-mcp-copy-json" class="btn btn-sm">Copy JSON</button>
+								<button id="btn-mcp-rotate" class="btn btn-sm">New URL</button>
+								<button id="btn-mcp-hosted-toggle" class="btn btn-sm">Disconnect</button>
+							</div>
+							<div id="mcp-hosted-status" class="popover-status">Disconnected</div>
+							<div id="mcp-activity" class="popover-activity" hidden></div>
 						</div>
-						<div id="mcp-status-text" class="popover-status">Disconnected</div>
-						<div class="popover-label">Start bridge:</div>
-						<pre class="popover-code">node tools/mcp-bridge.mjs --port 8080</pre>
-						<div class="popover-label">Agent MCP config:</div>
-						<pre class="popover-code">{ "url": "http://127.0.0.1:8080/mcp" }</pre>
+						<details id="mcp-local-details" class="popover-details">
+							<summary>Local / custom WebSocket bridge</summary>
+							<div class="popover-details-body">
+								<p class="popover-desc">Run the zero-dependency bridge locally so an AI agent can edit code, upload KTX2/textures, control the camera, and capture WebGPU screenshots from this tab.</p>
+								<div class="popover-row">
+									<input type="text" id="mcp-url" value="ws://127.0.0.1:8080/ws" aria-label="Bridge WebSocket URL" />
+									<button id="btn-mcp-connect" class="btn btn-sm btn-primary-inline">Connect</button>
+								</div>
+								<div id="mcp-status-text" class="popover-status">Disconnected</div>
+								<div class="popover-label">Start bridge:</div>
+								<pre class="popover-code">go run ./server -addr 127.0.0.1:8080 -allow-legacy</pre>
+								<div class="popover-label">Agent MCP config:</div>
+								<pre class="popover-code">{ "url": "http://127.0.0.1:8080/mcp" }</pre>
+							</div>
+						</details>
 					</div>
 				</div>
 				<a class="link-btn" href="https://github.com/tonis2/kiln" target="_blank" rel="noreferrer">kiln</a>

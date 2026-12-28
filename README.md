@@ -10,7 +10,8 @@ Split-screen browser playground for [kiln](https://github.com/tonis2/kiln) and [
 - **Browser VFS & KTX2 Loader** (`Assets` tab + `window.kilnVfs`): Drag/drop or fetch external `.png`, `.jpg`, `.ktx2` (including multi-layer `three.layers` UASTC+Zstd via pure-C3 RFC 8878 decompression and ETC1S/BasisLZ), and `.kiln` modules into raw-byte storage persisted in IndexedDB.
   - Programmatic API: `await window.kilnVfs.put('textures/wall.ktx2', uint8Array)`.
   - Bundle includes `web/samples/cobble_pbr.ktx2` (3-layer UASTC+Zstd) and `web/samples/terracotta_tile.ktx2` (ETC1S/BasisLZ).
-- **Local MCP Bridge** (`tools/mcp-bridge.mjs`): Zero-dependency Node.js bridge so a local AI agent can edit code, upload assets, inspect materials/scene info, drive the camera & physics, and capture WebGPU PNG screenshots directly from your open browser tab.
+- **MCP Relay Server (`server/`)**: Zero-dependency Go binary that serves `./web` and relays multiple isolated browser tabs over `/ws/<token>` and `/mcp/<token>` (plus an optional local single-session `-allow-legacy` mode) so AI agents can edit code, upload assets, inspect materials/scene info, drive the camera & physics, and capture WebGPU PNG screenshots directly from your browser tab.
+- **On-Demand WebGPU Rendering**: Renders frames only when the scene, camera, overlays, physics, or animations update, pauses when the tab is hidden, and caps DPR to `1` on software WebGPU adapters.
 
 ## Local Build & Serve
 
@@ -23,19 +24,26 @@ cd kiln-playground
 ./serve.sh
 ```
 
-Or serve via the MCP bridge so an agent can connect right away:
+Or build and serve via the Go MCP relay so every tab auto-connects with a copyable per-tab MCP URL:
 
 ```sh
-node tools/mcp-bridge.mjs --port 8080 --serve
-# Open http://127.0.0.1:8080/?mcp=ws://127.0.0.1:8080/ws
+cd server && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o ../build/kiln-mcp-server .
+../build/kiln-mcp-server -addr 127.0.0.1:8080 -web ../web
+# Open http://127.0.0.1:8080/ and copy your private URL from the topbar MCP menu
 ```
 
-## Connecting a Local AI Agent (MCP)
+## Connecting an AI Agent (MCP)
 
-Start the bridge (works with both local dev and the live GitHub Pages site):
+### Hosted / Full Relay Mode
+
+When served by `kiln-mcp-server`, the frontend automatically detects `/health` (`relay: true`), opens a per-tab WebSocket session, and displays a copyable `http(s)://<host>/mcp/<token>` URL in the topbar **MCP** menu (for example, `https://www.3d-mcp.com`). Point your MCP client at that URL, or send a `GET` request to it for a plain-text `curl`/JSON-RPC cheat sheet.
+
+### Local Single-Session Bridge Mode
+
+If you're using GitHub Pages or `./serve.sh`, run the Go server in legacy single-session mode locally:
 
 ```sh
-node tools/mcp-bridge.mjs --port 8080
+go run ./server -addr 127.0.0.1:8080 -allow-legacy
 ```
 
 Click **MCP: Off** in the playground topbar and connect to `ws://127.0.0.1:8080/ws`, then point your MCP client at:
@@ -45,8 +53,6 @@ Click **MCP: Off** in the playground topbar and connect to `ws://127.0.0.1:8080/
 ```
 
 Available MCP tools: `get_code`, `set_code`, `rebuild`, `get_scene_info`, `put_asset`, `remove_asset`, `set_view`, and `capture_screenshot`.
-
-Pass `--stdio` instead of HTTP MCP if your client spawns stdio servers (`--ws` stays listening on `127.0.0.1:<port>`).
 
 ## Deployment
 

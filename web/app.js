@@ -57,6 +57,15 @@ const els = {
 	mcpDot: document.getElementById('mcp-dot'),
 	mcpLabel: document.getElementById('mcp-label'),
 	mcpPopover: document.getElementById('mcp-popover'),
+	mcpHostedSection: document.getElementById('mcp-hosted-section'),
+	mcpAgentUrl: document.getElementById('mcp-agent-url'),
+	btnMcpCopy: document.getElementById('btn-mcp-copy'),
+	btnMcpCopyJson: document.getElementById('btn-mcp-copy-json'),
+	btnMcpRotate: document.getElementById('btn-mcp-rotate'),
+	btnMcpHostedToggle: document.getElementById('btn-mcp-hosted-toggle'),
+	mcpHostedStatus: document.getElementById('mcp-hosted-status'),
+	mcpActivity: document.getElementById('mcp-activity'),
+	mcpLocalDetails: document.getElementById('mcp-local-details'),
 	mcpUrl: document.getElementById('mcp-url'),
 	btnMcpConnect: document.getElementById('btn-mcp-connect'),
 	mcpStatusText: document.getElementById('mcp-status-text'),
@@ -110,6 +119,10 @@ function callWorker(payload, transfer = []) {
 
 let viewer = null;
 let viewerReady = false;
+let isSoftwareGpu = false;
+let sceneHasAnims = false;
+let needsRender = true;
+let rafId = 0;
 let useFallback = false;
 let lastGlb = null;
 let lastInfo = null;
@@ -447,13 +460,14 @@ function exitMaterialPreview() {
 
 function syncCanvasSize() {
 	const rect = els.gpuCanvas.parentElement.getBoundingClientRect();
-	const dpr = Math.min(window.devicePixelRatio || 1, 2);
+	const dpr = Math.min(window.devicePixelRatio || 1, isSoftwareGpu ? 1 : 2);
 	const w = Math.max(1, Math.floor(rect.width * dpr));
 	const h = Math.max(1, Math.floor(rect.height * dpr));
 	if (els.gpuCanvas.width !== w || els.gpuCanvas.height !== h) {
 		els.gpuCanvas.width = w;
 		els.gpuCanvas.height = h;
 		if (viewerReady) viewer.viewer_resize(w, h);
+		requestRender();
 	}
 }
 
@@ -461,6 +475,17 @@ async function initWebGPU() {
 	if (!navigator.gpu) return false;
 	const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
 	if (!adapter) return false;
+	const adapterInfo = adapter.info || (adapter.requestAdapterInfo ? await adapter.requestAdapterInfo().catch(() => null) : null);
+	const adapterDesc = [adapterInfo?.vendor, adapterInfo?.architecture, adapterInfo?.device, adapterInfo?.description]
+		.filter(Boolean).join(' ').toLowerCase();
+	isSoftwareGpu = Boolean(
+		adapter.isFallbackAdapter ||
+		adapterInfo?.isFallbackAdapter ||
+		/swiftshader|llvmpipe|softpipe|lavapipe|software|warp|basic render/.test(adapterDesc)
+	);
+	if (isSoftwareGpu) {
+		console.info('[kiln-playground] Software WebGPU adapter detected; capping canvas DPR to 1 and rendering on demand.');
+	}
 	const device = await adapter.requestDevice();
 	device.addEventListener('uncapturederror', (e) => {
 		const msg = e.error?.message ?? String(e.error);
@@ -503,33 +528,65 @@ function captureCanvasNow() {
 	};
 }
 
-function startRenderLoop() {
-	const tick = (now) => {
-		const dt = Math.min((now - lastFrameTime) / 1000, 0.05);
-		lastFrameTime = now;
-		if (viewerReady) {
-			viewer.viewer_render_frame(dt);
-			while (pendingScreenshots.length > 0) {
-				const resolve = pendingScreenshots.shift();
-				try {
-					resolve(captureCanvasNow());
-				} catch (err) {
-					resolve({ error: err?.message ?? String(err) });
-				}
-			}
+function isContinuousRenderNeeded() {
+	if (!viewerReady || document.hidden) return false;
+	return physPlaying || (animPlaying && sceneHasAnims);
+}
+
+function requestRender() {
+	needsRender = true;
+	if (!viewerReady || document.hidden) return;
+	if (rafId === 0) {
+		lastFrameTime = performance.now();
+		rafId = requestAnimationFrame(renderTick);
+	}
+}
+
+function renderTick(now) {
+	rafId = 0;
+	if (!viewerReady || document.hidden) return;
+
+	const continuous = isContinuousRenderNeeded();
+	if (!needsRender && !continuous && pendingScreenshots.length === 0) {
+		return;
+	}
+
+	const dt = continuous ? Math.min((now - lastFrameTime) / 1000, 0.05) : 0;
+	lastFrameTime = now;
+	needsRender = false;
+
+	viewer.viewer_render_frame(dt);
+
+	while (pendingScreenshots.length > 0) {
+		const resolve = pendingScreenshots.shift();
+		try {
+			resolve(captureCanvasNow());
+		} catch (err) {
+			resolve({ error: err?.message ?? String(err) });
 		}
-		requestAnimationFrame(tick);
-	};
-	requestAnimationFrame(tick);
+	}
+
+	if (needsRender || isContinuousRenderNeeded() || pendingScreenshots.length > 0) {
+		rafId = requestAnimationFrame(renderTick);
+	}
 }
 
 function requestScreenshot() {
 	if (!viewerReady) return Promise.resolve(captureCanvasNow());
+	if (document.hidden) {
+		try {
+			viewer.viewer_render_frame(0);
+			return Promise.resolve(captureCanvasNow());
+		} catch (err) {
+			return Promise.reject(err);
+		}
+	}
 	return new Promise((resolve, reject) => {
 		pendingScreenshots.push((res) => {
 			if (res?.error) reject(new Error(res.error));
 			else resolve(res);
 		});
+		requestRender();
 	});
 }
 
@@ -545,9 +602,22 @@ function loadGlbIntoViewer(bytes) {
 	} finally {
 		if (ptr) viewer.viewer_free(ptr);
 	}
+	if (viewer.viewer_get_stats) {
+		const statsPtr = viewer.viewer_alloc(32);
+		try {
+			viewer.viewer_get_stats(statsPtr);
+			const stats = new Uint32Array(viewer.memory.buffer, statsPtr, 8);
+			sceneHasAnims = stats[5] > 0;
+		} finally {
+			if (statsPtr) viewer.viewer_free(statsPtr);
+		}
+	} else {
+		sceneHasAnims = false;
+	}
 	physPlaying = false;
 	els.btnPhysPlay.textContent = 'Physics: Play';
 	els.btnPhysPlay.classList.remove('active');
+	requestRender();
 }
 
 function getCameraState() {
@@ -664,15 +734,96 @@ function base64ToBytes(b64) {
 	return out;
 }
 
+const SESSION_TOKEN_KEY = 'kiln_mcp_session_token';
+let hostedRelayMode = false;
+let hostedToken = '';
+
+function generateSessionToken() {
+	const bytes = new Uint8Array(16);
+	crypto.getRandomValues(bytes);
+	let bin = '';
+	for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+	return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function getOrCreateSessionToken() {
+	try {
+		const existing = sessionStorage.getItem(SESSION_TOKEN_KEY);
+		if (existing && /^[A-Za-z0-9_-]{12,64}$/.test(existing)) return existing;
+	} catch {
+		// ignore storage restrictions
+	}
+	const tok = generateSessionToken();
+	try {
+		sessionStorage.setItem(SESSION_TOKEN_KEY, tok);
+	} catch {
+		// ignore storage restrictions
+	}
+	return tok;
+}
+
+function rotateSessionToken() {
+	const tok = generateSessionToken();
+	try {
+		sessionStorage.setItem(SESSION_TOKEN_KEY, tok);
+	} catch {
+		// ignore storage restrictions
+	}
+	return tok;
+}
+
+function buildHostedUrls(token) {
+	const wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+	return {
+		wsUrl: `${wsProto}//${location.host}/ws/${token}`,
+		mcpUrl: `${location.origin}/mcp/${token}`,
+	};
+}
+
+function connectHostedSession(token) {
+	hostedToken = token;
+	const { wsUrl, mcpUrl } = buildHostedUrls(token);
+	els.mcpAgentUrl.value = mcpUrl;
+	mcpClient.connect(wsUrl, { autoReconnect: true });
+}
+
+async function copyTextWithFeedback(btn, text, copiedLabel = 'Copied!') {
+	const prev = btn.textContent;
+	try {
+		await navigator.clipboard.writeText(text);
+		btn.textContent = copiedLabel;
+	} catch {
+		els.mcpAgentUrl.focus();
+		els.mcpAgentUrl.select();
+		btn.textContent = 'Select & Copy';
+	}
+	setTimeout(() => {
+		btn.textContent = prev;
+	}, 1500);
+}
+
 const mcpClient = new McpClient({
 	onStatus: ({ state, error }) => {
 		els.mcpDot.className = `mcp-dot ${state}`;
 		els.mcpLabel.textContent = state === 'connected' ? 'MCP: Live' : (state === 'connecting' ? 'MCP: …' : 'MCP: Off');
 		els.btnMcpConnect.textContent = state === 'connected' ? 'Disconnect' : 'Connect';
+		els.btnMcpHostedToggle.textContent = (state === 'connected' || state === 'connecting') ? 'Disconnect' : 'Reconnect';
 		els.mcpStatusText.className = `popover-status ${state === 'connected' ? 'ok' : (state === 'error' ? 'err' : '')}`;
 		els.mcpStatusText.textContent = state === 'connected'
-			? 'Connected to local MCP bridge'
-			: (state === 'connecting' ? 'Connecting…' : (error || 'Disconnected'));
+			? 'Connected to MCP bridge'
+			: (state === 'connecting' ? (error || 'Connecting…') : (error || 'Disconnected'));
+		els.mcpHostedStatus.className = `popover-status ${state === 'connected' ? 'ok' : (state === 'error' ? 'err' : '')}`;
+		els.mcpHostedStatus.textContent = state === 'connected'
+			? 'Live — waiting for AI agent calls'
+			: (state === 'connecting' ? (error || 'Connecting…') : (error || 'Disconnected'));
+	},
+	onCall: ({ method, ok, error }) => {
+		const stamp = new Date().toLocaleTimeString([], { hour12: false });
+		els.mcpActivity.hidden = false;
+		els.mcpActivity.className = `popover-activity${ok ? '' : ' err'}`;
+		els.mcpActivity.textContent = ok
+			? `Last tool: ${method} · ${stamp}`
+			: `Last tool: ${method} failed (${error}) · ${stamp}`;
 	},
 	handlers: {
 		get_code: async () => ({
@@ -776,6 +927,7 @@ const mcpClient = new McpClient({
 					els.btnPhysPlay.classList.remove('active');
 				}
 			}
+			requestRender();
 			return { ok: true, camera: getCameraState() };
 		},
 		capture_screenshot: async () => requestScreenshot(),
@@ -869,6 +1021,22 @@ function wireEvents() {
 			mcpClient.connect(els.mcpUrl.value);
 		}
 	});
+	els.btnMcpCopy.addEventListener('click', () => {
+		copyTextWithFeedback(els.btnMcpCopy, els.mcpAgentUrl.value);
+	});
+	els.btnMcpCopyJson.addEventListener('click', () => {
+		copyTextWithFeedback(els.btnMcpCopyJson, JSON.stringify({ url: els.mcpAgentUrl.value }));
+	});
+	els.btnMcpRotate.addEventListener('click', () => {
+		connectHostedSession(rotateSessionToken());
+	});
+	els.btnMcpHostedToggle.addEventListener('click', () => {
+		if (mcpClient.state === 'connected' || mcpClient.state === 'connecting') {
+			mcpClient.disconnect();
+		} else if (hostedRelayMode) {
+			connectHostedSession(hostedToken || getOrCreateSessionToken());
+		}
+	});
 
 	// Populate presets
 	for (const p of PRESETS) {
@@ -941,6 +1109,7 @@ function wireEvents() {
 
 	els.shadingSelect.addEventListener('change', () => {
 		if (viewerReady) viewer.viewer_set_shading_mode(Number(els.shadingSelect.value));
+		requestRender();
 	});
 
 	for (const chip of els.chips) {
@@ -949,6 +1118,7 @@ function wireEvents() {
 			flagState[key] = !flagState[key];
 			chip.classList.toggle('active', flagState[key]);
 			if (viewerReady) viewer.viewer_set_flags(computeViewerFlags());
+			requestRender();
 		});
 	}
 
@@ -958,6 +1128,7 @@ function wireEvents() {
 		viewer.viewer_set_physics_playing(physPlaying ? 1 : 0);
 		els.btnPhysPlay.textContent = physPlaying ? 'Physics: Pause' : 'Physics: Play';
 		els.btnPhysPlay.classList.toggle('active', physPlaying);
+		requestRender();
 	});
 	els.btnPhysDrop.addEventListener('click', () => {
 		if (!viewerReady) return;
@@ -965,6 +1136,7 @@ function wireEvents() {
 		physPlaying = true;
 		els.btnPhysPlay.textContent = 'Physics: Pause';
 		els.btnPhysPlay.classList.add('active');
+		requestRender();
 	});
 	els.btnPhysReset.addEventListener('click', () => {
 		if (!viewerReady) return;
@@ -972,15 +1144,18 @@ function wireEvents() {
 		physPlaying = false;
 		els.btnPhysPlay.textContent = 'Physics: Play';
 		els.btnPhysPlay.classList.remove('active');
+		requestRender();
 	});
 	els.btnAnimPlay.addEventListener('click', () => {
 		animPlaying = !animPlaying;
 		els.btnAnimPlay.textContent = animPlaying ? 'Anim: On' : 'Anim: Off';
 		els.btnAnimPlay.classList.toggle('active', animPlaying);
 		if (viewerReady) viewer.viewer_set_flags(computeViewerFlags());
+		requestRender();
 	});
 	els.btnResetCam.addEventListener('click', () => {
 		if (viewerReady) viewer.viewer_reset_camera();
+		requestRender();
 	});
 
 	window.addEventListener('keydown', (e) => {
@@ -991,6 +1166,7 @@ function wireEvents() {
 		if (e.target === els.editor || e.target.tagName === 'INPUT') return;
 		if (e.key === 'r' || e.key === 'R') {
 			if (viewerReady) viewer.viewer_reset_camera();
+			requestRender();
 		}
 	});
 
@@ -1019,6 +1195,7 @@ function wireEvents() {
 		} else {
 			viewer.viewer_orbit(dx, dy);
 		}
+		requestRender();
 	});
 	const endDrag = (e) => {
 		dragging = false;
@@ -1031,9 +1208,11 @@ function wireEvents() {
 	els.gpuCanvas.addEventListener('wheel', (e) => {
 		e.preventDefault();
 		if (viewerReady) viewer.viewer_zoom(e.deltaY);
+		requestRender();
 	}, { passive: false });
 	els.gpuCanvas.addEventListener('dblclick', () => {
 		if (viewerReady) viewer.viewer_reset_camera();
+		requestRender();
 	});
 
 	// Resizable splitter
@@ -1059,6 +1238,9 @@ function wireEvents() {
 	});
 
 	new ResizeObserver(syncCanvasSize).observe(els.gpuCanvas.parentElement);
+	document.addEventListener('visibilitychange', () => {
+		if (!document.hidden && viewerReady) requestRender();
+	});
 }
 
 async function boot() {
@@ -1073,7 +1255,7 @@ async function boot() {
 			els.fallbackCanvas.hidden = false;
 			els.fallbackBanner.hidden = false;
 		} else {
-			startRenderLoop();
+			requestRender();
 		}
 	} catch (err) {
 		useFallback = true;
@@ -1091,8 +1273,33 @@ async function boot() {
 	const params = new URLSearchParams(location.search);
 	const mcpAuto = params.get('mcp');
 	if (mcpAuto) {
+		els.mcpLocalDetails.open = true;
 		els.mcpUrl.value = mcpAuto;
 		mcpClient.connect(mcpAuto);
+	} else {
+		// Detect hosted multi-session Go relay; auto-connect with a per-tab token URL if available.
+		const ac = new AbortController();
+		const timer = setTimeout(() => ac.abort(), 2000);
+		try {
+			const res = await fetch('./health', { cache: 'no-store', signal: ac.signal });
+			if (res.ok) {
+				const data = await res.json();
+				if (data?.ok === true && data?.relay === true) {
+					hostedRelayMode = true;
+					els.mcpHostedSection.hidden = false;
+					els.mcpLocalDetails.open = false;
+					connectHostedSession(getOrCreateSessionToken());
+				} else {
+					els.mcpLocalDetails.open = true;
+				}
+			} else {
+				els.mcpLocalDetails.open = true;
+			}
+		} catch {
+			els.mcpLocalDetails.open = true;
+		} finally {
+			clearTimeout(timer);
+		}
 	}
 }
 

@@ -841,7 +841,8 @@ input[type="checkbox"] {
 	position: absolute;
 	top: calc(100% + 8px);
 	right: 0;
-	width: 310px;
+	width: 340px;
+	max-width: calc(100vw - 24px);
 	padding: 12px;
 	border-radius: 9px;
 	background: var(--bg-1);
@@ -854,6 +855,55 @@ input[type="checkbox"] {
 }
 
 .mcp-popover[hidden] { display: none; }
+
+.mcp-hosted-section {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.mcp-hosted-section[hidden] { display: none; }
+
+.popover-actions {
+	display: flex;
+	gap: 6px;
+	flex-wrap: wrap;
+}
+
+.popover-activity {
+	font-size: 11px;
+	font-family: var(--mono);
+	color: var(--text-1);
+	padding-top: 2px;
+}
+
+.popover-activity[hidden] { display: none; }
+.popover-activity.err { color: var(--danger); }
+
+.popover-details {
+	border-top: 1px solid var(--border);
+	padding-top: 8px;
+}
+
+.mcp-hosted-section[hidden] + .popover-details {
+	border-top: none;
+	padding-top: 0;
+}
+
+.popover-details summary {
+	cursor: pointer;
+	font-size: 11px;
+	font-weight: 600;
+	color: var(--text-1);
+	user-select: none;
+}
+
+.popover-details-body {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	margin-top: 8px;
+}
 
 .popover-title {
 	font-size: 13px;
