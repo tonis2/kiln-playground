@@ -290,7 +290,7 @@ var mcpResources = []resourceDef{
 	{URI: "kiln://examples/diving_helmet", Name: "Example: Mark V Diving Helmet", Description: "Hammered copper & aged brass helmet with refractive glass on oak plinth", MimeType: "text/plain"},
 	{URI: "kiln://examples/rune_golem", Name: "Example: Mossy Rune Golem", Description: "Analytic SDF sculpt with mossy stone, bronze trim & glowing runes", MimeType: "text/plain"},
 	{URI: "kiln://examples/ktx2_shaderball", Name: "Example: KTX2 Material Shaderball", Description: "External KTX2 UASTC+Zstd and ETC1S shaderballs via load_mat", MimeType: "text/plain"},
-	{URI: "kiln://examples/patrol_cruiser", Name: "Example: Patrol Cruiser", Description: "Hard-surface vehicle reference using loft, surface_hit, decal_proj, tileable materials & instanced wheels", MimeType: "text/plain"},
+	{URI: "kiln://examples/patrol_cruiser", Name: "Example: Police Interceptor Cruiser", Description: "Black & white police interceptor sedan using loft, extrude2d, tube, surface_hit, tileable materials & instanced wheels", MimeType: "text/plain"},
 }
 
 var knownTools = func() map[string]bool {
