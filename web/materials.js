@@ -56,7 +56,7 @@ export function parseGlbMaterials(glbBytes) {
 				const mime = img.mimeType || 'image/png';
 				const url = URL.createObjectURL(new Blob([slice], { type: mime }));
 				blobUrls.push(url);
-				const info = { url, mime, bytes: slice.byteLength };
+				const info = { imgIdx, url, mime, bytes: slice.byteLength };
 				imageUrls.set(imgIdx, info);
 				return info;
 			}
@@ -77,16 +77,36 @@ export function parseGlbMaterials(glbBytes) {
 		const ior = ext.KHR_materials_ior?.ior ?? 1.5;
 
 		const textures = [];
-		const addTex = (slot, info) => {
+		const addTex = (slot, info, tooltip = '') => {
 			const img = getImageUrl(info);
-			if (img) textures.push({ slot, ...img });
+			if (img) textures.push({ slot, tooltip, ...img });
 		};
 		addTex('Base Color', pbr.baseColorTexture);
 		addTex('Normal', m.normalTexture);
-		addTex('Metal / Rough', pbr.metallicRoughnessTexture);
-		addTex('AO', m.occlusionTexture);
+		const mrImg = getImageUrl(pbr.metallicRoughnessTexture);
+		const aoImg = getImageUrl(m.occlusionTexture);
+		if (mrImg && aoImg && mrImg.imgIdx === aoImg.imgIdx) {
+			textures.push({
+				slot: 'ORM (AO/R/M)',
+				tooltip: 'Shared packed ORM texture (R=AO, G=Roughness, B=Metallic) — 1 image in .glb',
+				...mrImg,
+			});
+		} else {
+			if (mrImg) textures.push({ slot: 'Metal / Rough', tooltip: '', ...mrImg });
+			if (aoImg) textures.push({ slot: 'AO', tooltip: '', ...aoImg });
+		}
 		addTex('Emissive', m.emissiveTexture);
-		addTex('Transmission', tr?.transmissionTexture);
+		const trImg = getImageUrl(tr?.transmissionTexture);
+		const thImg = getImageUrl(vol?.thicknessTexture);
+		if (trImg && thImg && trImg.imgIdx === thImg.imgIdx) {
+			textures.push({
+				slot: 'Trans / Thick',
+				tooltip: 'Shared packed R=Transmission, G=Thickness — 1 image in .glb',
+				...trImg,
+			});
+		} else if (trImg) {
+			textures.push({ slot: 'Transmission', tooltip: '', ...trImg });
+		}
 		addTex('Clearcoat', cc?.clearcoatTexture);
 
 		const badges = [];
@@ -130,70 +150,108 @@ export function linearToHexColor(rgb) {
 	return `#${toHex(rgb[0] ?? 1)}${toHex(rgb[1] ?? 1)}${toHex(rgb[2] ?? 1)}`;
 }
 
-function extractPreambleForMaterialPreview(source) {
+export function resolveMaterialNameInSource(matName, currentSource = '') {
+	const name = String(matName || '').trim();
+	if (!name) return null;
+	const declared = [];
+	const re = /^\s*material\s+([A-Za-z_][A-Za-z0-9_]*)\b/gm;
+	let m;
+	while ((m = re.exec(String(currentSource || ''))) !== null) {
+		declared.push(m[1]);
+	}
+	if (declared.includes(name)) return name;
+	let best = null;
+	for (const d of declared) {
+		if (name.endsWith('_' + d)) {
+			if (!best || d.length > best.length) best = d;
+		}
+	}
+	return best;
+}
+
+function splitTopLevelStatements(source) {
 	const lines = String(source || '').split('\n');
-	const out = [];
-	let i = 0;
+	const statements = [];
+	let cur = [];
+	let paren = 0;
+	let bracket = 0;
+	let brace = 0;
 
-	const skipBraces = (startIdx) => {
-		let depth = 0;
-		let started = false;
-		let j = startIdx;
-		while (j < lines.length) {
-			const clean = lines[j].replace(/#.*$/, '');
-			for (const ch of clean) {
-				if (ch === '{') {
-					depth++;
-					started = true;
-				} else if (ch === '}') {
-					depth--;
+	const updateDepth = (line) => {
+		let inStr = null;
+		let esc = false;
+		for (let i = 0; i < line.length; i++) {
+			const ch = line[i];
+			if (inStr) {
+				if (esc) {
+					esc = false;
+				} else if (ch === '\\') {
+					esc = true;
+				} else if (ch === inStr) {
+					inStr = null;
 				}
+				continue;
 			}
-			out.push(lines[j]);
-			j++;
-			if (started && depth <= 0) break;
+			if (ch === '#') break;
+			if (ch === '"' || ch === "'") {
+				inStr = ch;
+				continue;
+			}
+			if (ch === '(') paren++;
+			else if (ch === ')') paren = Math.max(0, paren - 1);
+			else if (ch === '[') bracket++;
+			else if (ch === ']') bracket = Math.max(0, bracket - 1);
+			else if (ch === '{') brace++;
+			else if (ch === '}') brace = Math.max(0, brace - 1);
 		}
-		return j;
 	};
 
-	const skipContinuation = (startIdx) => {
-		out.push(lines[startIdx]);
-		let j = startIdx + 1;
-		while (j < lines.length) {
-			const t = lines[j].trim();
-			if (t.startsWith('|') || t.startsWith(')') || t.startsWith(']') || t.startsWith('for ')) {
-				out.push(lines[j]);
-				j++;
-			} else {
-				break;
-			}
+	const flush = () => {
+		if (cur.length > 0) {
+			statements.push(cur.join('\n'));
+			cur = [];
 		}
-		return j;
 	};
 
-	while (i < lines.length) {
-		const raw = lines[i];
-		const trimmed = raw.trim();
-		if (!trimmed || trimmed.startsWith('#')) {
-			i++;
-			continue;
+	for (const line of lines) {
+		const trimmed = line.trim();
+		const atTop = paren === 0 && bracket === 0 && brace === 0;
+		if (atTop) {
+			if (!trimmed || trimmed.startsWith('#')) {
+				flush();
+				continue;
+			}
+			const isContinuation = trimmed.startsWith('|') || trimmed.startsWith('else') || trimmed.startsWith(')') || trimmed.startsWith(']') || trimmed.startsWith('}');
+			if (!isContinuation && cur.length > 0) {
+				flush();
+			}
 		}
+		cur.push(line);
+		updateDepth(line);
+	}
+	flush();
+	return statements;
+}
+
+function extractPreambleForMaterialPreview(source) {
+	const stmts = splitTopLevelStatements(source);
+	const out = [];
+	const geomCallRe = /\b(box|cyl|sphere|icosphere|capsule|cone|torus|lathe|loft|extrude2d|extrude|sweep|merge|group|dir_light|point_light|spot_light|humanoid_base|fitted_|sdf_|trim_sheet|load_mat|crystal_cluster|handle_bar|beam_between|wooden_crate|wooden_barrel|mini_crate|domino_tile|gear|porthole_bezel_z|grille_bar_z|corselet_ring|anim)\s*\(/;
+	const meshPipeRe = /\|\s*(mat|trim|collider|extras)\s*\(/;
+	const partPropRe = /\.(min|max|center|size)\b/;
+
+	for (const stmt of stmts) {
+		const trimmed = stmt.trim();
 		if (trimmed.startsWith('import ') || trimmed.startsWith('def ') || trimmed.startsWith('material ')) {
-			if (trimmed.includes('{')) {
-				i = skipBraces(i);
-			} else {
-				i = skipContinuation(i);
-			}
+			out.push(stmt);
 			continue;
 		}
-		// Keep simple scalar/string/list constants (e.g. W = 0.90, band_x = [...]) so material expressions can reference them.
-		if (/^[A-Za-z_][A-Za-z0-9_]*\s*=\s*("[^"]*"|'[^']*'|[-+]?\d|\(|\[|true|false|[A-Za-z_][A-Za-z0-9_]*\s*[-+/*])/.test(trimmed)
-			&& !/\b(box|cyl|sphere|icosphere|capsule|cone|torus|lathe|loft|extrude|sweep|merge|group|dir_light|point_light|spot_light|humanoid_base|fitted_|sdf_|load_mat)\s*\(/.test(trimmed)) {
-			out.push(raw);
-			i++;
-			continue;
+		if (/^[A-Za-z_][A-Za-z0-9_]*\s*=/.test(trimmed)
+			&& !geomCallRe.test(trimmed)
+			&& !meshPipeRe.test(trimmed)
+			&& !partPropRe.test(trimmed)) {
+			out.push(stmt);
 		}
-		i++;
 	}
 	return out.join('\n');
 }
@@ -222,6 +280,7 @@ fill = point_light(color="#8cbaff", intensity=9.0, range=7.0, pos=(1.8, 1.6, 1.4
 	}
 
 	const safeName = String(matName || '').trim();
+	const targetMat = resolveMaterialNameInSource(safeName, currentSource) ?? safeName;
 	const preamble = extractPreambleForMaterialPreview(currentSource);
 	return `# Material Shaderball Preview: ${safeName}
 ${preamble}
@@ -235,7 +294,7 @@ plinth = cyl(0.72, 0.14, segs=36, anchor=bottom)
 ball = sphere(0.56, segs=40, rings=24)
   | move(y=0.70)
   | smooth(65)
-  | mat(${safeName})
+  | mat(${targetMat})
 
 sun  = dir_light(color="#fff4e6", intensity=3.2, dir=(-0.55, -0.82, -0.45))
 fill = point_light(color="#8cbaff", intensity=9.0, range=7.0, pos=(1.8, 1.6, 1.4))

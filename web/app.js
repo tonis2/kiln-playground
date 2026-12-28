@@ -1,7 +1,7 @@
 import { createBridge } from './webgpu.js';
 import { PRESETS } from './presets.js';
 import { BrowserVfs, normalizeVfsPath } from './vfs.js';
-import { parseGlbMaterials, linearToHexColor, buildMaterialPreviewSource } from './materials.js';
+import { parseGlbMaterials, linearToHexColor, buildMaterialPreviewSource, resolveMaterialNameInSource } from './materials.js';
 import { McpClient } from './mcp-client.js';
 
 // Kiln WASM flags (kiln/src/wasm/api.c3)
@@ -288,7 +288,7 @@ function refreshMaterialInspector(glbBytes) {
 		titleRow.append(swatch, nameEl);
 
 		top.appendChild(titleRow);
-		if (mat.name !== 'atlas' && !mat.name.startsWith('__tex_mat_')) {
+		if (resolveMaterialNameInSource(mat.name, els.editor.value) != null) {
 			const previewBtn = document.createElement('button');
 			previewBtn.className = 'btn btn-sm';
 			previewBtn.textContent = 'Shaderball';
@@ -317,6 +317,7 @@ function refreshMaterialInspector(glbBytes) {
 				const btn = document.createElement('button');
 				btn.className = 'tex-thumb';
 				btn.type = 'button';
+				btn.title = t.tooltip || `${mat.name} — ${t.slot} (${formatBytes(t.bytes)})`;
 				const img = document.createElement('img');
 				img.src = t.url;
 				img.alt = `${mat.name} ${t.slot}`;

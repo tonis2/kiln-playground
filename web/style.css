@@ -358,6 +358,32 @@ input[type="checkbox"] {
 	color: #f8d483;
 }
 
+.pane-footer {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 5px 12px;
+	background: #0f131c;
+	border-top: 1px solid var(--border);
+	font-size: 11px;
+	color: var(--text-2);
+	flex-shrink: 0;
+}
+
+.footer-link {
+	color: var(--text-1);
+	text-decoration: none;
+	transition: color 0.15s;
+}
+
+.footer-link:hover {
+	color: var(--text-0);
+}
+
+.footer-sep {
+	color: var(--text-2);
+}
+
 .canvas-container {
 	position: relative;
 	flex: 1;

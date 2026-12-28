@@ -59,6 +59,7 @@ material ruby = pbr(color="#e64058", rough=0.04, metal=0.0)
 _body_core = box(W - 0.04, H - 0.03, D - 0.04, anchor=bottom)
   | move(y=0.015)
   | trim(wood_trim, "dark_beam", proj="face", fit="meter", apply_mat=true)
+  | uv_weight(0.25)
 
 _body_skids = merge([
   box(0.065, 0.028, D + 0.01) | bevel(all, 0.005, segs=1) | move(sx * (W * 0.5 - 0.075), 0.014, 0)
@@ -106,6 +107,7 @@ _lid_core = cyl(R - 0.016, W - 0.036, segs=LID_SEGS, axis=x)
   | bisect(normal=(0, -1, 0), offset=0, cap=true)
   | move(y=H)
   | trim(wood_trim, "dark_beam", proj="face", fit="meter", apply_mat=true)
+  | uv_weight(0.25)
 
 _n_staves = 9
 _arc_step = 180.0 / _n_staves
@@ -189,7 +191,7 @@ _gold_loose = merge([
   cyl(0.028, 0.007, segs=12, anchor=bottom) | move(0.66, 0, 0.20),
   cyl(0.028, 0.007, segs=12, anchor=bottom) | move(0.57, 0, 0.21),
 ])
-gold_trim = merge([_lock_plate + _gem_setting, _coins, _gold_loose]) | mat(old_gold)
+gold_trim = merge([_lock_plate + _gem_setting, _coins, _gold_loose]) | mat(old_gold) | uv_weight(2.2)
 
 gem = icosphere(0.026, subdiv=1)
   | scale(1, 1, 0.62)
@@ -251,6 +253,7 @@ def wooden_crate(w=0.88, h=0.66, d=0.68, open=false, style=0) {
       ])
     : (box(w - 0.06, h - 0.04, d - 0.06) | move(0, h * 0.5, 0)))
     | trim(wood_trim, frame_reg, proj="face", fit="meter", apply_mat=true)
+    | uv_weight(0.25)
 
   posts = merge([
     box(0.082, h - 0.012, 0.082) | bevel(all, 0.011, segs=1) | move(sx * (w * 0.5 - 0.042), (h + 0.012) * 0.5, sz * (d * 0.5 - 0.042))
@@ -486,6 +489,7 @@ def mini_crate(w=0.48, h=0.48, d=0.48, style=0) {
   core = box(w - 0.045, h - 0.036, d - 0.045)
     | move(0, h * 0.5, 0)
     | trim(wood_trim, "dark_beam", proj="face", fit="meter", apply_mat=true)
+    | uv_weight(0.25)
   posts = merge([
     box(0.052, h, 0.052, anchor=bottom) | bevel(all, 0.007, segs=1) | move(sx * (w * 0.5 - 0.026), 0, sz * (d * 0.5 - 0.026))
     for sx in [-1, 1]
